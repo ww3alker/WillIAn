@@ -5,7 +5,7 @@
 <h1 align="center">WillIAn — Manual do Usuário</h1>
 
 <p align="center">
-  <strong>W3Labs</strong> · Painel de IA com chat, voz em tempo real, esportes, agro e estudos
+  <strong>W3Labs</strong> · Painel de IA com chat, voz em tempo real, esportes, agro, estudos e aula de música
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/sem_depend%C3%AAncias-Node_puro-171717?style=flat-square" alt="Sem dependências" />
 </p>
 
-**W3Labs WillIAn** é um painel de inteligência artificial com chat, voz em tempo real, placares esportivos, clima para o agronegócio e apoio aos estudos — tudo em uma única interface.
+**W3Labs WillIAn** é um painel de inteligência artificial com chat, voz em tempo real, placares esportivos, clima para o agronegócio, apoio aos estudos e aulas de violão — tudo em uma única interface.
 
 Este manual explica como instalar, configurar e usar cada recurso.
 
@@ -55,7 +55,7 @@ O WillIAn combina um front-end leve, um servidor **Node.js sem dependências** e
 | **Servidor e hospedagem** | <img src="ASSETS/logos/nodedotjs.svg" height="24" alt="Node.js" /> Node.js &nbsp;&nbsp; <img src="ASSETS/logos/vercel.svg" height="24" alt="Vercel" /> Vercel |
 | **Conta e dados** | <img src="ASSETS/logos/firebase.svg" height="24" alt="Firebase" /> Firebase &nbsp;&nbsp; <img src="ASSETS/logos/google-g.svg" height="24" alt="Google" /> Google OAuth 2.0 |
 | **Inteligência artificial** | <img src="ASSETS/logos/googlegemini.svg" height="24" alt="Gemini" /> Gemini &nbsp;&nbsp; <img src="ASSETS/logos/openai.svg" height="24" alt="OpenAI" /> OpenAI &nbsp;&nbsp; <img src="ASSETS/logos/deepseek.svg" height="24" alt="DeepSeek" /> DeepSeek &nbsp;&nbsp; <img src="ASSETS/logos/unorouter.svg" height="24" alt="UnoRouter" /> UnoRouter |
-| **Dados externos** | <img src="ASSETS/logos/espn.svg" height="24" alt="ESPN" /> ESPN &nbsp;&nbsp; <img src="ASSETS/logos/openmeteo.png" height="24" alt="Open-Meteo" /> Open-Meteo |
+| **Dados externos** | <img src="ASSETS/logos/espn.svg" height="24" alt="ESPN" /> ESPN &nbsp;&nbsp; <img src="ASSETS/logos/openmeteo.png" height="24" alt="Open-Meteo" /> Open-Meteo &nbsp;&nbsp; Cifra Club &nbsp;&nbsp; Lyrics.ovh |
 
 ---
 
@@ -67,6 +67,9 @@ O WillIAn combina um front-end leve, um servidor **Node.js sem dependências** e
 | **VarzIA** | Placares, próximos jogos, tabelas e escalação 2D com dados da ESPN Brasil |
 | **Agro** | Clima e chuva por cidade (Open-Meteo) + calculadoras do campo (pulverização, plantio, diesel, estoque e mais) |
 | **Estudos** | Mais de 70 matérias com planos de estudo, resumos e exercícios gerados pela IA |
+| **Aula de música** | Aula de violão para iniciante com cifra, letra, diagramas de acordes e ritmo em flechas — e um professor de violão por voz que escuta o instrumento |
+| **Estúdio IA** | Criação de imagens, código, traduções, resumos, flashcards e outros textos com IA |
+| **Notas, Pomodoro e Finanças** | Bloco de notas, timer de foco e calculadoras financeiras |
 | **Voz ao vivo** | Conversa por voz em tempo real com o Gemini Live, direto no navegador |
 | **Anexos** | Arquivos, imagens, trechos de código e um Canvas para escrever em markdown |
 
@@ -82,6 +85,7 @@ O WillIAn roda em um servidor Node.js próprio. As chaves de IA ficam protegidas
 - Para o chat: uma chave da **UnoRouter** (modelos `:free`)
 - Para a voz: uma chave da **API Gemini**
 - Para VarzIA e Agro: **nenhuma chave** é necessária (APIs públicas)
+- Para a Aula de música: **nenhuma chave** (Cifra Club e Lyrics.ovh são consultados pelo servidor)
 
 ---
 
@@ -199,21 +203,28 @@ Após entrar, você é levado ao painel (`/dashboard`).
 
 A tela é dividida em três áreas:
 
-- **Barra lateral (esquerda):** marca, botão **Nova conversa**, busca de conversas, menu de módulos e histórico.
-- **Área central:** conteúdo do módulo ativo (chat, VarzIA, Agro, Estudos ou Configurações).
+- **Barra lateral (esquerda):** marca, botão **Nova conversa**, atalhos **Biblioteca** e **Imagens**, e o histórico de conversas.
+- **Área central:** conteúdo do módulo ativo (chat, VarzIA, Agro, Estudos, Aula de música, Estúdio IA ou Configurações).
 - **Barra inferior (composer):** campo de mensagem, anexos, seletor de modelo e botão de enviar.
 
 No topo direito ficam o **status das integrações** e o **botão de tema**.
 
 ### Menu de módulos
 
+Os módulos ficam no botão **+** do composer, na seção **Modos**:
+
 | Item | Abre |
 | --- | --- |
 | **Chat** | Conversa geral com a IA |
 | **VarzIA** | Painel de esportes da ESPN |
 | **Agro** | Clima e ferramentas do campo |
-| **Estudos** | Grade de matérias |
-| **Voz ao vivo** | Conversa por voz com o Gemini Live |
+| **Estudos** | Grade de matérias (inclui a **Aula de música**) |
+| **Estúdio IA** | Criar imagens, código, tradutor, reescritor, resumidor, e-mail, flashcards, quiz e gramática |
+| **Notas** | Bloco de notas salvo no navegador |
+| **Pomodoro** | Timer de foco e pausa |
+| **Finanças** | Juros compostos e parcelas |
+
+A **Aula de música** é aberta pelo chip **Música** dentro de **Estudos → Idiomas e Cultura**.
 
 No celular, use o botão de menu (☰) para abrir e fechar a barra lateral.
 
@@ -269,8 +280,7 @@ No Canvas você pode **Copiar** o conteúdo ou usar **Usar no chat** para enviá
 ### Histórico de conversas
 
 - Cada conversa é salva automaticamente com título baseado na primeira mensagem.
-- Use a busca da barra lateral para filtrar.
-- Clique em uma conversa para reabri-la; use o ícone de lixeira para apagá-la.
+- Clique em uma conversa na barra lateral para reabri-la; use o ícone de lixeira para apagá-la.
 
 ---
 
@@ -339,13 +349,33 @@ Os dados que você cadastra (máquinas, talhões, estoque e chuva) ficam salvos 
 
 ## 11. Estudos
 
-1. Abra **Estudos** no menu.
+1. Abra **Estudos** pelo menu de modos (botão **+** do composer).
 2. Navegue pela grade com mais de 70 matérias reais.
 3. Clique em uma matéria para pedir à IA:
    - um **plano de estudo**,
    - um **resumo**,
    - ou **exercícios**.
 4. Use **Copiar markdown** para levar a grade completa para seus apontamentos.
+
+### Aula de música (violão)
+
+Dentro de **Idiomas e Cultura**, o chip **Música** abre a tela **Aula de música** — dedicada a violão para iniciante.
+
+1. Digite o nome da música e do artista (ex.: `Tempo Perdido Legião Urbana`) e clique na lupa.
+2. Escolha uma das versões nos resultados.
+3. O WillIAn monta a aula com:
+   - título, artista, nível e fonte;
+   - **acordes da música** e os **12 acordes de iniciante** em diagramas lado a lado (bolinha com número = dedo, ○ = corda solta, × = abafada);
+   - **ritmo em flechas** adaptado para quem está começando;
+   - **cifra e letra** completas;
+   - plano de prática de 15 minutos e dicas.
+4. Use **Copiar markdown** para guardar a aula.
+
+As cifras vêm do **Cifra Club** e as letras do **Lyrics.ovh**, com cache de 30 minutos no servidor.
+
+### Ouvir violão ao vivo
+
+O botão **Ouvir violão ao vivo** (no topo do campo de busca ou nas opções) abre uma aula de voz: o **Professor de Violão** escuta o som pelo microfone, tenta identificar o acorde tocado ("parece um G"), elogia quando sai limpo e corrige o que está abafado — sempre em frases curtas e sem afirmar com certeza absoluta. A aula usa os acordes da música aberta como referência.
 
 ---
 
@@ -366,11 +396,13 @@ A voz usa o **Gemini Live** com áudio em tempo real. A chave da API fica no ser
 
 ### Como conversar
 
-1. Clique em **Voz ao vivo** no menu (ou no botão **Voz** do composer).
+1. Clique no botão **Voz** do composer (ou no microfone do Estúdio IA).
 2. Aguarde o status **conectado**. O orbe e o medidor indicam quando você ou o WillIAn estão falando.
 3. Fale normalmente — a resposta chega em voz e em transcrição na tela.
 4. Durante a conversa, você também pode **escrever** no campo inferior e enviar texto.
 5. Use **Silenciar** para pausar o microfone e **Encerrar** para terminar a sessão.
+
+A tela de **Aula de música** tem o modo **Professor de Violão**, que escuta o instrumento e identifica acordes (veja a seção 11).
 
 O topo mostra o modelo, a voz e o tempo de conversa. O servidor limita a criação de sessões para evitar abuso; se aparecer “Muitas sessões iniciadas”, aguarde alguns minutos.
 
@@ -412,7 +444,7 @@ Para apagar o histórico local, use **Configurações → Limpar conversas locai
 | Copiar resposta | Botão **Copiar** na mensagem |
 | Alternar tema | Ícone de lua/sol no topo |
 | Nova conversa | Botão **Nova conversa** na barra lateral |
-| Buscar conversa | Campo **Buscar conversas** |
+| Abrir modos | Botão **+** do composer → **Modos** |
 
 Dicas:
 
@@ -435,6 +467,8 @@ Dicas:
 | Microfone não funciona | Permissão negada | Autorize o microfone nas configurações do navegador |
 | Navegador sem suporte a voz | Falta `AudioWorklet`/`WebSocket` | Use Chrome, Edge ou Firefox atualizado |
 | Dados da ESPN não carregam | Falha temporária da API | Clique em **Atualizar** e tente de novo |
+| “Música não encontrada” na aula | Cifra ou letra indisponível para aquela versão | Escolha outro resultado ou digite `artista - música` |
+| Professor de violão não ouve o acorde | Som distante ou ambiente com ruído | Toque mais perto do microfone e uma corda por vez |
 | Alterei o `.env` e nada mudou | Servidor lê o arquivo a cada requisição, mas o front-end cacheia | Recarregue a página com **Ctrl + F5** |
 | Porta 4145 ocupada | Outro processo em uso | Use `npm run start:4146` ou `node Server.js --port=8080` |
 
@@ -460,12 +494,24 @@ O projeto já inclui configuração para a Vercel:
 - `api/index.js` reutiliza o mesmo servidor (`tratarRequisicao`).
 - As variáveis do `.env` devem ser cadastradas no painel da Vercel (Project → Settings → Environment Variables).
 
-Passos resumidos:
+A produção atual está em **https://willian-w3labs.vercel.app**.
 
-1. Importe o repositório na Vercel.
-2. Cadastre as variáveis de ambiente.
-3. Faça o deploy.
-4. No Firebase, adicione o domínio da Vercel aos **Domínios autorizados**.
+### Deploy pelo terminal
+
+Com o Vercel CLI instalado e o projeto já vinculado:
+
+```bash
+vercel link --yes --scope w3-labs1 --project w3labs-willian
+vercel deploy --prod --yes
+```
+
+O projeto não tem repositório Git conectado: nada é publicado automaticamente ao fazer push — cada atualização exige um novo `vercel deploy --prod`.
+
+### Checklists após o deploy
+
+1. Cadastre as variáveis de ambiente (`VITE_FIREBASE_*`, `VITE_UNOROUTER_*`, `GEMINI_API_KEY` etc.) em Production, Preview e Development.
+2. No Firebase, adicione o domínio da Vercel aos **Domínios autorizados**.
+3. Confira `https://willian-w3labs.vercel.app/api/status` para validar as integrações.
 
 ---
 
@@ -473,7 +519,7 @@ Passos resumidos:
 
 ```
 WillIAn/
-├── Server.js                 # Servidor HTTP único, APIs e injeção segura do .env
+├── Server.js                 # Servidor HTTP único, APIs (chat, voz, música, ESPN) e injeção segura do .env
 ├── api/index.js              # Entrada serverless para a Vercel
 ├── HTML/
 │   ├── login.html            # Tela de entrada
@@ -483,7 +529,7 @@ WillIAn/
 │   └── dashboard.css
 ├── JS/
 │   ├── login.js              # Login, temas e frases
-│   ├── dashboard.js          # Chat, VarzIA, Agro, Estudos e configurações
+│   ├── dashboard.js          # Chat, VarzIA, Agro, Estudos, Aula de música, Estúdio e configurações
 │   └── gemini-live.js        # Voz em tempo real no navegador
 ├── APIS/
 │   ├── Firebase/             # Autenticação e Firestore
@@ -507,7 +553,9 @@ WillIAn/
 | `GET` | `/api/models` | Catálogo de modelos disponíveis |
 | `POST` | `/api/chat` | Chat via UnoRouter (com suporte a streaming) |
 | `POST` | `/api/gemini/chat` | Chat via Gemini no servidor |
-| `POST` | `/api/gemini/live-token` | Cria token temporário para a voz |
+| `POST` | `/api/gemini/live-token` | Cria token temporário para a voz (inclui o modo Professor de Violão) |
+| `GET` | `/api/musica/buscar?q=` | Busca músicas no Cifra Club e no Lyrics.ovh |
+| `GET` | `/api/musica/aula?artista=&titulo=` | Monta a aula: cifra, acordes, letra e fonte |
 | `GET` | `/api/proxy/espn?url=` | Proxy restrito para a API da ESPN |
 
 ---
