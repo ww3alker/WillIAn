@@ -2,14 +2,24 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  criarTokenGeminiLive,
+  permitirCriarTokenGemini,
+  obterConfiguracaoGeminiLive
+} from "./APIS/GeminiLive/GeminiLiveServer.js";
+import { enviarChatGeminiServidor } from "./APIS/GeminiLive/GeminiChatServer.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = __dirname;
 
-const PORT = Number(process.env.PORT) || 4145;
+const argumentoPort = process.argv.find((argumento) => argumento.startsWith("--port="));
+const PORT = Number(argumentoPort?.slice("--port=".length) || process.env.PORT) || 4145;
 const HOST = "localhost";
-const SINGLE_URL = "http://" + HOST + ":" + PORT;
+const EM_VERCEL = Boolean(process.env.VERCEL);
+const SINGLE_URL = EM_VERCEL
+  ? "https://" + (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "w3labs-willian.vercel.app")
+  : "http://" + HOST + ":" + PORT;
 
 // =========================================================================
 // 1. LEITURA DINÂMICA DO .ENV EM TEMPO REAL (APENAS NO SERVIDOR)
@@ -67,8 +77,6 @@ const CHAVES_PUBLICAS_FRONTEND = new Set([
   "VITE_FIREBASE_MESSAGING_SENDER_ID",
   "VITE_FIREBASE_APP_ID",
   "VITE_FIREBASE_MEASUREMENT_ID",
-  "VITE_GEMINI_MODEL",
-  "VITE_GEMINI_LIVE_MODEL",
   "VITE_UNOROUTER_BASE_URL"
 ]);
 
@@ -133,30 +141,32 @@ function mapearArquivosDoProjeto(dirAtual = ROOT_DIR, mapa = new Map()) {
 
 function temSessaoAtiva(req) {
   const cookieHeader = req.headers.cookie || "";
-  return cookieHeader.split(";").some((c) => c.trim() === "ws_session=active");
+  return cookieHeader.split(";").some((cookie) => cookie.trim() === "ws_session=active");
 }
 
-function resolverArquivoDinamico(pathname, autenticado) {
+function origemPermitida(req) {
+  if (req.headers["sec-fetch-site"] === "cross-site") return false;
+  const origem = req.headers.origin;
+  if (!origem) return true;
+
+  try {
+    return new URL(origem).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+function identificarCliente(req) {
+  return String(req.socket.remoteAddress || "local").replace("::ffff:", "");
+}
+
+function resolverArquivoDinamico(pathname) {
   if (caminhoEhSensivel(pathname)) {
     return null;
   }
 
   const mapa = mapearArquivosDoProjeto();
   const limpo = decodeURIComponent(pathname).replace(/\/+$/, "") || "/";
-
-  // Único ponto de entrada (http://localhost:4145) alterna entre Login e Dashboard
-  if (limpo === "/") {
-    const telaPrincipal = autenticado ? "dashboard.html" : "login.html";
-    const fallback = autenticado ? "login.html" : "dashboard.html";
-
-    return (
-      mapa.get("/" + telaPrincipal) ||
-      mapa.get("/html/" + telaPrincipal) ||
-      mapa.get("file:" + telaPrincipal) ||
-      mapa.get("file:" + fallback) ||
-      null
-    );
-  }
 
   // 1ª tentativa: caminho direto relativo à raiz
   const caminhoDireto = path.resolve(ROOT_DIR, "." + limpo);
@@ -202,71 +212,9 @@ function injetarVariaveisAmbienteNoJS(codigoJS, env) {
 }
 
 // =========================================================================
-// 4. CATÁLOGO DINÂMICO DE MODELOS & ROTEAMENTO GEMINI / VERTEX / UNOROUTER
+// 4. CATÁLOGO DINÂMICO DE MODELOS UNOROUTER
 // =========================================================================
-const MODELOS_BASE_GEMINI = [
-  {
-    id: "4-hydrogen",
-    nome: "4 Hydrogen",
-    provedor: "gemini",
-    subProvedor: "Google Gemini",
-    contexto: "1M",
-    descricao: "Principal • Rápido, preciso e otimizado para Markdown",
-    badge: "Rápido",
-    gratuito: false,
-    ordem: 10
-  },
-  {
-    id: "4-neon",
-    nome: "4 Neon",
-    provedor: "gemini",
-    subProvedor: "Google Gemini",
-    contexto: "1M",
-    descricao: "Raciocínio avançado para código, Agro e análises profundas",
-    badge: "Pro",
-    gratuito: false,
-    ordem: 11
-  },
-  {
-    id: "gemini-2.5-flash",
-    nome: "Gemini 2.5 Flash",
-    provedor: "gemini",
-    subProvedor: "Google Gemini",
-    contexto: "1M",
-    descricao: "Equilíbrio ideal entre velocidade e qualidade",
-    badge: "1M",
-    gratuito: false,
-    ordem: 12
-  },
-  {
-    id: "gemini-2.5-flash-lite",
-    nome: "Gemini 2.5 Flash Lite",
-    provedor: "gemini",
-    subProvedor: "Google Gemini",
-    contexto: "1M",
-    descricao: "Baixíssima latência para respostas imediatas",
-    badge: "Lite",
-    gratuito: false,
-    ordem: 13
-  },
-  {
-    id: "gemini-2.5-pro",
-    nome: "Gemini 2.5 Pro",
-    provedor: "gemini",
-    subProvedor: "Google Gemini",
-    contexto: "1M",
-    descricao: "Máxima capacidade analítica e raciocínio complexo",
-    badge: "Pro",
-    gratuito: false,
-    ordem: 14
-  }
-];
-
 const MODELOS_BASE_UNOROUTER = [
-  { id: "gemini-3.6-flash:free", nome: "Gemini 3.6 Flash", contexto: "1M", familia: "Gemini" },
-  { id: "gemini-3.5-flash-lite:free", nome: "Gemini 3.5 Flash Lite", contexto: "1M", familia: "Gemini" },
-  { id: "gemini-3-flash:free", nome: "Gemini 3 Flash", contexto: "1M", familia: "Gemini" },
-  { id: "gemini-3-pro:free", nome: "Gemini 3 Pro", contexto: "1M", familia: "Gemini" },
   { id: "gpt-6-luna:free", nome: "GPT-6 Luna", contexto: "1.1M", familia: "OpenAI" },
   { id: "gpt-6:free", nome: "GPT-6", contexto: "1.1M", familia: "OpenAI" },
   { id: "gpt-5.4:free", nome: "GPT-5.4", contexto: "1.1M", familia: "OpenAI" },
@@ -296,7 +244,6 @@ function formatarNomeModeloDinamico(id) {
 
 function detectarFamiliaUnoRouter(id) {
   const lower = String(id || "").toLowerCase();
-  if (lower.includes("gemini")) return "Gemini";
   if (lower.includes("gpt")) return "OpenAI";
   if (lower.includes("deepseek")) return "DeepSeek";
   if (lower.includes("claude")) return "Anthropic";
@@ -306,14 +253,13 @@ function detectarFamiliaUnoRouter(id) {
 }
 
 async function montarCatalogoDinamicoModelos(env) {
-  const geminiAtivo = Boolean((env.VITE_GEMINI_API_KEY || "").trim());
   const unoRouterAtivo = Boolean((env.VITE_UNOROUTER_API_KEY || "").trim());
   const firebaseAtivo = Boolean(env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID);
 
   const mapaModelos = new Map();
 
   // 1. Modo Auto Inteligente (sempre disponível se houver pelo menos 1 provedor)
-  if (geminiAtivo || unoRouterAtivo) {
+  if (unoRouterAtivo) {
     mapaModelos.set("auto", {
       id: "auto",
       nome: "Auto (Inteligente)",
@@ -322,66 +268,13 @@ async function montarCatalogoDinamicoModelos(env) {
       contexto: "Dinâmico",
       descricao: "Escolhe automaticamente o melhor modelo para cada pergunta",
       badge: "Auto",
-      gratuito: !geminiAtivo && unoRouterAtivo,
+      gratuito: true,
       disponivel: true,
       ordem: 1
     });
   }
 
-  // 2. Modelos Google Gemini / Vertex Express
-  if (geminiAtivo) {
-    for (const m of MODELOS_BASE_GEMINI) {
-      mapaModelos.set(m.id, { ...m, disponivel: true });
-    }
-
-    const geminiKey = env.VITE_GEMINI_API_KEY.trim();
-    if (!geminiKey.startsWith("AQ.")) {
-      try {
-        const resp = await fetch(
-          "https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(geminiKey),
-          { signal: AbortSignal.timeout(2500) }
-        );
-        if (resp.ok) {
-          const dados = await resp.json();
-          const lista = Array.isArray(dados?.models) ? dados.models : [];
-          let ordemExtra = 20;
-          for (const item of lista) {
-            const idLimpo = String(item.name || "").replace(/^models\//, "");
-            const metodos = item.supportedGenerationMethods || [];
-            if (
-              !idLimpo.startsWith("gemini-") ||
-              !metodos.includes("generateContent") ||
-              /embedding|tts|imagen|veo|audio/i.test(idLimpo)
-            ) {
-              continue;
-            }
-            if (!mapaModelos.has(idLimpo)) {
-              mapaModelos.set(idLimpo, {
-                id: idLimpo,
-                nome: item.displayName || formatarNomeModeloDinamico(idLimpo),
-                provedor: "gemini",
-                subProvedor: "Google Gemini",
-                contexto: item.inputTokenLimit
-                  ? `${Math.round(item.inputTokenLimit / 1000)}K`
-                  : "1M",
-                descricao: item.description
-                  ? String(item.description).slice(0, 72)
-                  : "Descoberto ao vivo via API Gemini",
-                badge: "Live",
-                gratuito: false,
-                disponivel: true,
-                ordem: ordemExtra++
-              });
-            }
-          }
-        }
-      } catch {
-        // Fallback silencioso para o catálogo curado
-      }
-    }
-  }
-
-  // 3. Modelos UnoRouter (:free)
+  // Modelos UnoRouter (:free)
   if (unoRouterAtivo) {
     let ordemUno = 100;
     for (const m of MODELOS_BASE_UNOROUTER) {
@@ -411,7 +304,10 @@ async function montarCatalogoDinamicoModelos(env) {
         for (const item of listaUno) {
           const id = String(item.id || "").trim();
           if (!id || !id.endsWith(":free")) continue;
+          if (/gemini/i.test(id)) continue;
           if (/embedding|whisper|tts|moderation|dall-e|imagen/i.test(id)) continue;
+          const endpoints = Array.isArray(item.supported_endpoint_types) ? item.supported_endpoint_types : [];
+          if (endpoints.length > 0 && (!endpoints.includes("openai") || endpoints.includes("image-generation"))) continue;
           if (!mapaModelos.has(id)) {
             const familia = detectarFamiliaUnoRouter(id);
             const ctxLen = item.context_length
@@ -440,17 +336,12 @@ async function montarCatalogoDinamicoModelos(env) {
   }
 
   const modelosOrdenados = Array.from(mapaModelos.values()).sort((a, b) => a.ordem - b.ordem);
-  const modeloPadrao = geminiAtivo
-    ? "4-hydrogen"
-    : unoRouterAtivo
-    ? "gemini-3.6-flash:free"
-    : "4-hydrogen";
+  const modeloPadrao = "gpt-5.4:free";
 
   return {
     ok: true,
     providers: {
       firebase: firebaseAtivo,
-      gemini: geminiAtivo,
       unoRouter: unoRouterAtivo
     },
     defaultModel: modeloPadrao,
@@ -459,20 +350,16 @@ async function montarCatalogoDinamicoModelos(env) {
   };
 }
 
-function resolverModeloExecucao(modeloSolicitado, prompt, reasoningLevel, env) {
-  const geminiKey = (env.VITE_GEMINI_API_KEY || "").trim();
-  const unoKey = (env.VITE_UNOROUTER_API_KEY || "").trim();
-  const geminiDefault = (env.VITE_GEMINI_MODEL || "gemini-2.5-flash").trim();
-
+function resolverModeloExecucao(modeloSolicitado, prompt, reasoningLevel) {
   const mapaRaciocinio = {
-    Auto: { thinkingBudget: -1, temperature: 0.7 },
-    Baixo: { thinkingBudget: 0, temperature: 0.5 },
-    Médio: { thinkingBudget: 2048, temperature: 0.7 },
-    Alto: { thinkingBudget: 8192, temperature: 0.85 }
+    Auto: { temperature: 0.7 },
+    Baixo: { temperature: 0.5 },
+    Médio: { temperature: 0.7 },
+    Alto: { temperature: 0.85 }
   };
   const cfgRac = mapaRaciocinio[reasoningLevel] || mapaRaciocinio.Alto;
 
-  let alvo = String(modeloSolicitado || "4-hydrogen").trim();
+  let alvo = String(modeloSolicitado || "gpt-5.4:free").trim();
   const lower = alvo.toLowerCase();
 
   if (lower === "auto") {
@@ -481,69 +368,20 @@ function resolverModeloExecucao(modeloSolicitado, prompt, reasoningLevel, env) {
       /\b(c[oó]digo|arquitetura|debug|analis[ae]|compare|gr[aá]fico|equa[cç][aã]o|estrat[eé]gia|relat[oó]rio|sql|api|refator|agro|t[aá]tica)\b/i.test(
         String(prompt || "")
       );
-    if (geminiKey) {
-      alvo = complexo ? "4-neon" : "4-hydrogen";
-    } else if (unoKey) {
-      alvo = complexo ? "deepseek-v4.1-flash:free" : "gemini-3.6-flash:free";
-    }
+    alvo = complexo ? "deepseek-v4.1-flash:free" : "gpt-5.4:free";
   }
 
-  const lowerAlvo = alvo.toLowerCase();
-  const ehUnoRouter =
-    alvo.endsWith(":free") ||
-    lowerAlvo.startsWith("gpt") ||
-    lowerAlvo.startsWith("deepseek") ||
-    lowerAlvo.startsWith("claude") ||
-    lowerAlvo.startsWith("llama") ||
-    lowerAlvo.startsWith("qwen");
-
-  if (ehUnoRouter) {
-    return {
-      provedor: "UnoRouter",
-      modeloReal: alvo,
-      rotulo: formatarNomeModeloDinamico(alvo),
-      temperature: cfgRac.temperature,
-      thinkingBudget: cfgRac.thinkingBudget
-    };
+  const modelosRemovidos = ["hydrogen", "4-hydrogen", "4-neon", "neon"];
+  if (/gemini/i.test(alvo) || modelosRemovidos.includes(alvo.toLowerCase()) || !alvo.endsWith(":free")) {
+    alvo = "gpt-5.4:free";
   }
 
-  if (lowerAlvo === "hydrogen" || lowerAlvo === "4-hydrogen") {
-    return {
-      provedor: "Google Gemini",
-      modeloReal: geminiDefault || "gemini-2.5-flash",
-      rotulo: "4 Hydrogen",
-      temperature: cfgRac.temperature,
-      thinkingBudget: cfgRac.thinkingBudget
-    };
-  }
-
-  if (lowerAlvo === "4-neon" || lowerAlvo === "neon") {
-    return {
-      provedor: "Google Gemini",
-      modeloReal: "gemini-2.5-pro",
-      rotulo: "4 Neon",
-      temperature: cfgRac.temperature,
-      thinkingBudget: cfgRac.thinkingBudget === 0 ? 1024 : cfgRac.thinkingBudget
-    };
-  }
-
-  const modeloLimpo = alvo.replace(/^models\//, "");
   return {
-    provedor: "Google Gemini",
-    modeloReal: modeloLimpo.includes("native-audio") ? "gemini-2.5-flash" : modeloLimpo,
-    rotulo: modeloLimpo,
-    temperature: cfgRac.temperature,
-    thinkingBudget: cfgRac.thinkingBudget
+    provedor: "UnoRouter",
+    modeloReal: alvo,
+    rotulo: formatarNomeModeloDinamico(alvo),
+    temperature: cfgRac.temperature
   };
-}
-
-function construirUrlGemini(modelo, apiKey, stream = false) {
-  const metodo = stream ? "streamGenerateContent?alt=sse&key=" : "generateContent?key=";
-  const keyEncoded = encodeURIComponent(apiKey);
-  if (apiKey.startsWith("AQ.")) {
-    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${modelo}:${metodo}${keyEncoded}`;
-  }
-  return `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:${metodo}${keyEncoded}`;
 }
 
 // =========================================================================
@@ -678,139 +516,6 @@ async function executarChatUnoRouter(reqBody, rota, env, resSse = null) {
   };
 }
 
-async function executarChatGemini(reqBody, rota, env, resSse = null) {
-  const geminiKey = (env.VITE_GEMINI_API_KEY || "").trim();
-  if (!geminiKey) {
-    throw Object.assign(new Error("VITE_GEMINI_API_KEY não configurada no .env."), { status: 500 });
-  }
-
-  const contents = [];
-  for (const h of reqBody.history || []) {
-    const texto = h.texto || h.content || "";
-    if (!texto) continue;
-    contents.push({
-      role: h.papel === "user" || h.role === "user" ? "user" : "model",
-      parts: [{ text: texto }]
-    });
-  }
-  contents.push({ role: "user", parts: [{ text: reqBody.prompt }] });
-
-  const payload = {
-    contents,
-    generationConfig: {
-      temperature: reqBody.temperature ?? rota.temperature,
-      maxOutputTokens: reqBody.maxTokens ?? 4096
-    }
-  };
-
-  if (rota.thinkingBudget >= 0) {
-    payload.generationConfig.thinkingConfig = {
-      thinkingBudget: rota.thinkingBudget
-    };
-  }
-
-  if (reqBody.systemInstruction && String(reqBody.systemInstruction).trim()) {
-    payload.systemInstruction = {
-      parts: [{ text: String(reqBody.systemInstruction).trim() }]
-    };
-  }
-
-  const tentarChamada = async (modeloAlvo, stream) => {
-    const url = construirUrlGemini(modeloAlvo, geminiKey, stream);
-    return fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-  };
-
-  const usarStream = Boolean(resSse);
-  let modeloUtilizado = rota.modeloReal;
-  let respGemini = await tentarChamada(modeloUtilizado, usarStream);
-
-  if (respGemini.status === 404 && modeloUtilizado !== "gemini-2.5-flash") {
-    modeloUtilizado = "gemini-2.5-flash";
-    respGemini = await tentarChamada(modeloUtilizado, usarStream);
-  }
-
-  if (!respGemini.ok && usarStream) {
-    respGemini = await tentarChamada(modeloUtilizado, false);
-    if (respGemini.ok) {
-      const dados = await respGemini.json();
-      const partes = dados?.candidates?.[0]?.content?.parts || [];
-      const texto = partes.map((p) => p.text || "").join("");
-      enviarEventoSse(resSse, {
-        delta: texto,
-        texto,
-        provedor: "Google Gemini",
-        modelo: modeloUtilizado
-      });
-      return { provedor: "Google Gemini", modelo: modeloUtilizado, resposta: texto };
-    }
-  }
-
-  if (!respGemini.ok) {
-    const dadosErro = await respGemini.json().catch(() => ({}));
-    throw Object.assign(
-      new Error(dadosErro?.error?.message || `Erro na API Gemini (HTTP ${respGemini.status})`),
-      { status: respGemini.status }
-    );
-  }
-
-  if (!usarStream) {
-    const dadosGemini = await respGemini.json();
-    const partes = dadosGemini?.candidates?.[0]?.content?.parts || [];
-    const texto = partes.map((p) => p.text || "").join("");
-    return {
-      provedor: "Google Gemini",
-      modelo: modeloUtilizado,
-      resposta: texto
-    };
-  }
-
-  const reader = respGemini.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let textoCompleto = "";
-  let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const linhas = buffer.split("\n");
-    buffer = linhas.pop() || "";
-
-    for (const linha of linhas) {
-      const limpa = linha.trim();
-      if (!limpa || !limpa.startsWith("data:")) continue;
-      const payloadStr = limpa.replace(/^data:\s*/, "");
-      if (payloadStr === "[DONE]") continue;
-      try {
-        const json = JSON.parse(payloadStr);
-        const partes = json?.candidates?.[0]?.content?.parts || [];
-        const delta = partes.map((p) => p.text || "").join("");
-        if (delta) {
-          textoCompleto += delta;
-          enviarEventoSse(resSse, {
-            delta,
-            texto: textoCompleto,
-            provedor: "Google Gemini",
-            modelo: modeloUtilizado
-          });
-        }
-      } catch {
-        // Ignora fragmentos JSON parciais
-      }
-    }
-  }
-
-  return {
-    provedor: "Google Gemini",
-    modelo: modeloUtilizado,
-    resposta: textoCompleto
-  };
-}
-
 async function tratarRotasApi(req, res, urlObj, env) {
   const pathname = urlObj.pathname;
 
@@ -821,19 +526,82 @@ async function tratarRotasApi(req, res, urlObj, env) {
       .map(([rota]) => rota)
       .sort();
 
+    const geminiLive = obterConfiguracaoGeminiLive(env);
     enviarJson(res, 200, {
       status: "online",
       url: SINGLE_URL,
       timestamp: new Date().toISOString(),
       integracoesEnv: {
         firebaseConfigurado: Boolean(env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID),
-        geminiConfigurado: Boolean(env.VITE_GEMINI_API_KEY),
         unoRouterConfigurado: Boolean(env.VITE_UNOROUTER_API_KEY),
-        geminiLiveModel: env.VITE_GEMINI_LIVE_MODEL || "gemini-2.5-flash-native-audio-preview-12-2025",
+        geminiLiveConfigurado: geminiLive.configurado,
+        geminiChatConfigurado: geminiLive.configurado,
+        geminiLiveModel: geminiLive.model,
+        geminiLiveModeloNome: geminiLive.displayName,
+        geminiLiveVoz: geminiLive.voice,
         envProtegido: true
       },
       arquivosConectados
     });
+    return true;
+  }
+
+  if (pathname === "/api/gemini/live-token") {
+    if (req.method !== "POST") {
+      res.setHeader("Allow", "POST");
+      enviarJson(res, 405, { erro: "Use POST para criar uma sessão do Gemini Live." });
+      return true;
+    }
+
+    if (!origemPermitida(req)) {
+      enviarJson(res, 403, { erro: "Origem não permitida para iniciar o Gemini Live." });
+      return true;
+    }
+
+    req.resume();
+    if (!permitirCriarTokenGemini(identificarCliente(req))) {
+      enviarJson(res, 429, { erro: "Muitas sessões iniciadas. Aguarde alguns minutos e tente novamente." });
+      return true;
+    }
+
+    try {
+      const sessao = await criarTokenGeminiLive(env);
+      enviarJson(res, 200, sessao);
+    } catch (erro) {
+      enviarJson(res, erro.status || 500, { erro: erro.message || "Falha ao criar sessão do Gemini Live." });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/gemini/chat") {
+    if (req.method !== "POST") {
+      res.setHeader("Allow", "POST");
+      enviarJson(res, 405, { erro: "Use POST para conversar com o Gemini." });
+      return true;
+    }
+    if (!origemPermitida(req)) {
+      enviarJson(res, 403, { erro: "Origem não permitida para usar o Gemini." });
+      return true;
+    }
+
+    try {
+      const corpo = await lerCorpoJson(req);
+      if (!corpo.prompt) {
+        enviarJson(res, 400, { erro: "O campo 'prompt' é obrigatório." });
+        return true;
+      }
+      const resultado = await enviarChatGeminiServidor({
+        prompt: corpo.prompt,
+        historico: corpo.history,
+        systemInstruction: corpo.systemInstruction,
+        reasoningLevel: corpo.reasoningLevel,
+        attachments: corpo.attachments,
+        env
+      });
+      enviarJson(res, 200, resultado);
+    } catch (erro) {
+      enviarJson(res, erro.status || 500, { erro: erro.message || "Falha ao conversar com o Gemini." });
+    }
     return true;
   }
 
@@ -879,7 +647,7 @@ async function tratarRotasApi(req, res, urlObj, env) {
     try {
       const corpo = await lerCorpoJson(req);
       const prompt = corpo.prompt;
-      const model = corpo.model || "4-hydrogen";
+      const model = corpo.model || "gpt-5.4:free";
       const reasoningLevel = corpo.reasoningLevel || "Alto";
       emModoStream = Boolean(corpo.stream);
 
@@ -888,7 +656,7 @@ async function tratarRotasApi(req, res, urlObj, env) {
         return true;
       }
 
-      const rota = resolverModeloExecucao(model, prompt, reasoningLevel, env);
+      const rota = resolverModeloExecucao(model, prompt, reasoningLevel);
 
       if (emModoStream) {
         res.writeHead(200, {
@@ -897,25 +665,7 @@ async function tratarRotasApi(req, res, urlObj, env) {
           Connection: "keep-alive"
         });
 
-        let resultado;
-        try {
-          resultado =
-            rota.provedor === "UnoRouter"
-              ? await executarChatUnoRouter(corpo, rota, env, res)
-              : await executarChatGemini(corpo, rota, env, res);
-        } catch (errPrincipal) {
-          // Fallback automático entre provedores se o outro estiver configurado
-          if (rota.provedor === "UnoRouter" && env.VITE_GEMINI_API_KEY) {
-            const rotaFallback = resolverModeloExecucao("4-hydrogen", prompt, reasoningLevel, env);
-            resultado = await executarChatGemini(corpo, rotaFallback, env, res);
-          } else if (rota.provedor === "Google Gemini" && env.VITE_UNOROUTER_API_KEY) {
-            const rotaFallback = resolverModeloExecucao("gemini-3.6-flash:free", prompt, reasoningLevel, env);
-            resultado = await executarChatUnoRouter(corpo, rotaFallback, env, res);
-          } else {
-            throw errPrincipal;
-          }
-        }
-
+        const resultado = await executarChatUnoRouter(corpo, rota, env, res);
         enviarEventoSse(res, {
           done: true,
           provedor: resultado.provedor,
@@ -927,24 +677,7 @@ async function tratarRotasApi(req, res, urlObj, env) {
         return true;
       }
 
-      let resultado;
-      try {
-        resultado =
-          rota.provedor === "UnoRouter"
-            ? await executarChatUnoRouter(corpo, rota, env, null)
-            : await executarChatGemini(corpo, rota, env, null);
-      } catch (errPrincipal) {
-        if (rota.provedor === "UnoRouter" && env.VITE_GEMINI_API_KEY) {
-          const rotaFallback = resolverModeloExecucao("4-hydrogen", prompt, reasoningLevel, env);
-          resultado = await executarChatGemini(corpo, rotaFallback, env, null);
-        } else if (rota.provedor === "Google Gemini" && env.VITE_UNOROUTER_API_KEY) {
-          const rotaFallback = resolverModeloExecucao("gemini-3.6-flash:free", prompt, reasoningLevel, env);
-          resultado = await executarChatUnoRouter(corpo, rotaFallback, env, null);
-        } else {
-          throw errPrincipal;
-        }
-      }
-
+      const resultado = await executarChatUnoRouter(corpo, rota, env, null);
       enviarJson(res, 200, resultado);
       return true;
     } catch (err) {
@@ -965,7 +698,7 @@ async function tratarRotasApi(req, res, urlObj, env) {
 // =========================================================================
 // 6. SERVIDOR ÚNICO EM http://localhost:4145
 // =========================================================================
-const server = http.createServer(async (req, res) => {
+const tratarRequisicao = async (req, res) => {
   const envAtual = carregarEnvDinamico();
   const urlObj = new URL(req.url || "/", SINGLE_URL);
   const pathname = urlObj.pathname;
@@ -977,7 +710,6 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Consolida transições de tela em um único endereço (http://localhost:4145)
   if (pathname === "/dashboard" || pathname === "/dashboard.html") {
     res.writeHead(302, {
       "Set-Cookie": "ws_session=active; Path=/; SameSite=Lax",
@@ -1004,8 +736,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Entrega dinâmica da tela ativa (Login ou Dashboard) e seus módulos/estilos
-  const arquivoLocal = resolverArquivoDinamico(pathname, temSessaoAtiva(req));
+  // Entrega da tela ativa e dos arquivos estáticos do projeto
+  const caminhoTela = pathname === "/"
+    ? temSessaoAtiva(req) ? "/HTML/dashboard.html" : "/HTML/login.html"
+    : pathname;
+  const arquivoLocal = resolverArquivoDinamico(caminhoTela);
 
   if (!arquivoLocal) {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
@@ -1032,8 +767,14 @@ const server = http.createServer(async (req, res) => {
     "Cache-Control": "no-cache"
   });
   fs.createReadStream(arquivoLocal).pipe(res);
-});
+};
 
-server.listen(PORT, HOST, () => {
-  console.log("\nServidor ativo em: " + SINGLE_URL + "\n");
-});
+const server = http.createServer(tratarRequisicao);
+
+if (!EM_VERCEL) {
+  server.listen(PORT, HOST, () => {
+    console.log("\nServidor ativo em: " + SINGLE_URL + "\n");
+  });
+}
+
+export { tratarRequisicao };

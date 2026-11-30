@@ -1,335 +1,291 @@
-// /JS/login.js
-import {
-  autenticarUsuario,
-  autenticarComGoogle,
-  cadastrarUsuario,
-  observarSessao,
-  auth
-} from "/APIS/Firebase&Gemini/FirebaseGemini.js";
-
 // =========================================================================
-// 50 PALETAS MONOCROMÁTICAS (13 AZUL + 13 VERDE + 12 AMARELO + 12 VERMELHO)
+// WillIAn — Tela de Login
+// Firebase Auth (Google + e-mail) · Frases filosóficas · Tema claro/escuro
 // =========================================================================
-const PALETAS_MONOCOLOR = [
-  // --- AZUL (1 a 13) ---
-  { id: 1, familia: "azul", nome: "Azul Royal Clássico", main: "#2563eb", dark: "#1d4ed8", contrast: "#ffffff" },
-  { id: 2, familia: "azul", nome: "Azul Cobalto", main: "#1d4ed8", dark: "#1e40af", contrast: "#ffffff" },
-  { id: 3, familia: "azul", nome: "Azul Safira", main: "#0f52ba", dark: "#0a3b87", contrast: "#ffffff" },
-  { id: 4, familia: "azul", nome: "Azul Celeste", main: "#0284c7", dark: "#0369a1", contrast: "#ffffff" },
-  { id: 5, familia: "azul", nome: "Azul Marinho", main: "#1e3a8a", dark: "#172554", contrast: "#ffffff" },
-  { id: 6, familia: "azul", nome: "Azul Turquesa", main: "#0e7490", dark: "#155e75", contrast: "#ffffff" },
-  { id: 7, familia: "azul", nome: "Azul Índigo", main: "#4338ca", dark: "#3730a3", contrast: "#ffffff" },
-  { id: 8, familia: "azul", nome: "Azul Petróleo", main: "#155e75", dark: "#164e63", contrast: "#ffffff" },
-  { id: 9, familia: "azul", nome: "Azul Elétrico", main: "#3b82f6", dark: "#2563eb", contrast: "#ffffff" },
-  { id: 10, familia: "azul", nome: "Azul Glacial", main: "#0369a1", dark: "#075985", contrast: "#ffffff" },
-  { id: 11, familia: "azul", nome: "Azul Aço", main: "#475569", dark: "#334155", contrast: "#ffffff" },
-  { id: 12, familia: "azul", nome: "Azul Ultramar", main: "#1d4ed8", dark: "#1e40af", contrast: "#ffffff" },
-  { id: 13, familia: "azul", nome: "Azul Ciano Intenso", main: "#0891b2", dark: "#0e7490", contrast: "#ffffff" },
 
-  // --- VERDE (14 a 26) ---
-  { id: 14, familia: "verde", nome: "Verde Esmeralda", main: "#059669", dark: "#047857", contrast: "#ffffff" },
-  { id: 15, familia: "verde", nome: "Verde Floresta", main: "#166534", dark: "#14532d", contrast: "#ffffff" },
-  { id: 16, familia: "verde", nome: "Verde Agro", main: "#15803d", dark: "#166534", contrast: "#ffffff" },
-  { id: 17, familia: "verde", nome: "Verde Jade", main: "#0d9488", dark: "#0f766e", contrast: "#ffffff" },
-  { id: 18, familia: "verde", nome: "Verde Musgo", main: "#4d7c0f", dark: "#3f6212", contrast: "#ffffff" },
-  { id: 19, familia: "verde", nome: "Verde Menta Escuro", main: "#047857", dark: "#065f46", contrast: "#ffffff" },
-  { id: 20, familia: "verde", nome: "Verde Oliva", main: "#65a30d", dark: "#4d7c0f", contrast: "#ffffff" },
-  { id: 21, familia: "verde", nome: "Verde Pinho", main: "#14532d", dark: "#052e16", contrast: "#ffffff" },
-  { id: 22, familia: "verde", nome: "Verde Limão Intenso", main: "#65a30d", dark: "#4d7c0f", contrast: "#ffffff" },
-  { id: 23, familia: "verde", nome: "Verde Folha", main: "#16a34a", dark: "#15803d", contrast: "#ffffff" },
-  { id: 24, familia: "verde", nome: "Verde Abacate", main: "#3f6212", dark: "#365314", contrast: "#ffffff" },
-  { id: 25, familia: "verde", nome: "Verde Água Profundo", main: "#115e59", dark: "#134e4a", contrast: "#ffffff" },
-  { id: 26, familia: "verde", nome: "Verde Selva", main: "#065f46", dark: "#064e3b", contrast: "#ffffff" },
+let firebase = null;
+try {
+  firebase = await import("/APIS/Firebase/FirebaseClient.js");
+} catch (erro) {
+  console.warn("[WillIAn] Firebase indisponível:", erro?.message || erro);
+}
 
-  // --- AMARELO (27 a 38) ---
-  { id: 27, familia: "amarelo", nome: "Amarelo Ouro", main: "#ca8a04", dark: "#a16207", contrast: "#ffffff" },
-  { id: 28, familia: "amarelo", nome: "Amarelo Âmbar", main: "#d97706", dark: "#b45309", contrast: "#ffffff" },
-  { id: 29, familia: "amarelo", nome: "Amarelo Solar", main: "#eab308", dark: "#ca8a04", contrast: "#0f172a" },
-  { id: 30, familia: "amarelo", nome: "Amarelo Mostarda", main: "#a16207", dark: "#854d0e", contrast: "#ffffff" },
-  { id: 31, familia: "amarelo", nome: "Amarelo Mel", main: "#b45309", dark: "#92400e", contrast: "#ffffff" },
-  { id: 32, familia: "amarelo", nome: "Amarelo Açafrão", main: "#ea580c", dark: "#c2410c", contrast: "#ffffff" },
-  { id: 33, familia: "amarelo", nome: "Amarelo Ocre", main: "#854d0e", dark: "#713f12", contrast: "#ffffff" },
-  { id: 34, familia: "amarelo", nome: "Amarelo Girassol", main: "#f59e0b", dark: "#d97706", contrast: "#0f172a" },
-  { id: 35, familia: "amarelo", nome: "Amarelo Bronze", main: "#92400e", dark: "#78350f", contrast: "#ffffff" },
-  { id: 36, familia: "amarelo", nome: "Amarelo Citrino", main: "#84cc16", dark: "#65a30d", contrast: "#0f172a" },
-  { id: 37, familia: "amarelo", nome: "Amarelo Topázio", main: "#c2410c", dark: "#9a3412", contrast: "#ffffff" },
-  { id: 38, familia: "amarelo", nome: "Amarelo Dourado Real", main: "#713f12", dark: "#422006", contrast: "#ffffff" },
+const $ = (id) => document.getElementById(id);
 
-  // --- VERMELHO (39 a 50) ---
-  { id: 39, familia: "vermelho", nome: "Vermelho Rubi", main: "#dc2626", dark: "#b91c1c", contrast: "#ffffff" },
-  { id: 40, familia: "vermelho", nome: "Vermelho Carmesim", main: "#be123c", dark: "#9f1239", contrast: "#ffffff" },
-  { id: 41, familia: "vermelho", nome: "Vermelho Borgonha", main: "#881337", dark: "#4c0519", contrast: "#ffffff" },
-  { id: 42, familia: "vermelho", nome: "Vermelho Escarlate", main: "#e11d48", dark: "#be123c", contrast: "#ffffff" },
-  { id: 43, familia: "vermelho", nome: "Vermelho Terracota", main: "#b91c1c", dark: "#991b1b", contrast: "#ffffff" },
-  { id: 44, familia: "vermelho", nome: "Vermelho Vinho", main: "#7f1d1d", dark: "#450a0a", contrast: "#ffffff" },
-  { id: 45, familia: "vermelho", nome: "Vermelho Coral", main: "#ef4444", dark: "#dc2626", contrast: "#ffffff" },
-  { id: 46, familia: "vermelho", nome: "Vermelho Cereja", main: "#9f1239", dark: "#881337", contrast: "#ffffff" },
-  { id: 47, familia: "vermelho", nome: "Vermelho Granada", main: "#991b1b", dark: "#7f1d1d", contrast: "#ffffff" },
-  { id: 48, familia: "vermelho", nome: "Vermelho Rosa Escuro", main: "#be185d", dark: "#9d174d", contrast: "#ffffff" },
-  { id: 49, familia: "vermelho", nome: "Vermelho Tijolo", main: "#9a3412", dark: "#7c2d12", contrast: "#ffffff" },
-  { id: 50, familia: "vermelho", nome: "Vermelho Sangue Real", main: "#500724", dark: "#3b071a", contrast: "#ffffff" }
-];
+const el = {
+  serverDot: $("server-dot"),
+  serverLabel: $("server-label"),
+  btnTema: $("btn-tema"),
+  iconeTema: $("icone-tema"),
+  btnGoogle: $("btn-google"),
+  googleIcone: $("google-icone"),
+  googleSpinner: $("google-spinner"),
+  googleTexto: $("google-texto"),
+  erro: $("login-erro"),
+  subtitulo: $("login-subtitle"),
+  btnMostrarEmail: $("btn-mostrar-email"),
+  formEmail: $("form-email"),
+  inputEmail: $("input-email"),
+  inputSenha: $("input-senha"),
+  btnEmail: $("btn-email"),
+  btnModoCadastro: $("btn-modo-cadastro"),
+  btnLocal: $("btn-local"),
+  quoteTexto: $("quote-texto"),
+  quoteAutor: $("quote-autor"),
+  quoteDots: $("quote-dots"),
+  btnQuoteProxima: $("btn-quote-proxima")
+};
 
-// Referências DOM
-const heroProjectName = document.getElementById("hero-project-name");
-const brandAccentName = document.getElementById("brand-accent-name");
-const mobileProjectName = document.getElementById("mobile-project-name");
+const ICONE_SOL = "M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M18.4 5.6l1.4-1.4M4.2 19.8l1.4-1.4";
+const ICONE_LUA = "M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z";
 
-const btnTogglePalette = document.getElementById("btn-toggle-palette");
-const palettePanel = document.getElementById("palette-panel");
-const paletteGrid = document.getElementById("palette-grid");
-const currentSwatchDot = document.getElementById("current-swatch-dot");
-const currentPaletteLabel = document.getElementById("current-palette-label");
-const tabButtons = document.querySelectorAll(".tab-btn");
+/* ------------------------- Tema ------------------------- */
 
-const authForm = document.getElementById("auth-form");
-const inputUsuario = document.getElementById("input-usuario");
-const inputSenha = document.getElementById("input-senha");
-const btnToggleSenha = document.getElementById("btn-toggle-senha");
-const iconEyeOff = document.getElementById("icon-eye-off");
-const iconEyeOn = document.getElementById("icon-eye-on");
-const btnSubmit = document.getElementById("btn-submit");
-const btnSubmitText = document.getElementById("btn-submit-text");
-const btnGoogleLogin = document.getElementById("btn-google-login");
-const btnGoogleText = document.getElementById("btn-google-text");
-const btnToggleMode = document.getElementById("btn-toggle-mode");
-const formSubtitle = document.getElementById("form-subtitle");
-const authFeedback = document.getElementById("auth-feedback");
+function aplicarTema(tema) {
+  document.documentElement.dataset.theme = tema;
+  localStorage.setItem("willian_tema", tema);
+  const escuro = tema === "dark";
+  el.iconeTema.setAttribute("d", escuro ? ICONE_SOL : ICONE_LUA);
+  if (escuro) {
+    el.iconeTema.setAttribute("stroke-linecap", "round");
+    el.iconeTema.setAttribute("stroke-linejoin", "round");
+  }
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", escuro ? "#171717" : "#f5f6f8");
+}
 
-let modoCadastro = false;
-let familiaAtiva = "azul";
-let paletaSelecionadaId = Number(localStorage.getItem("walkertech_monocolor_id")) || 1;
+const temaInicial =
+  localStorage.getItem("willian_tema") ||
+  (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark");
+aplicarTema(temaInicial);
 
-// =========================================================================
-// CARREGAMENTO DINÂMICO DO PROJETO REAL
-// =========================================================================
-async function carregarMetadadosProjeto() {
-  const projectId = import.meta.env?.VITE_FIREBASE_PROJECT_ID || auth?.app?.options?.projectId || "";
-  const nomeFormatado = projectId || "Firebase Workspace";
+el.btnTema.addEventListener("click", () => {
+  aplicarTema(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+});
 
-  if (heroProjectName) heroProjectName.textContent = nomeFormatado;
-  if (brandAccentName) brandAccentName.textContent = nomeFormatado;
-  if (mobileProjectName) mobileProjectName.textContent = nomeFormatado;
-  document.title = `Login — ${nomeFormatado}`;
+/* ---------------------- Mensagens ----------------------- */
 
+function mostrarErro(texto) {
+  el.erro.textContent = texto;
+  el.erro.hidden = !texto;
+}
+
+function mensagemFirebase(erro) {
+  const codigo = String(erro?.code || "");
+  const mapa = {
+    "auth/popup-closed-by-user": "A janela do Google foi fechada antes de concluir o login.",
+    "auth/popup-blocked": "O navegador bloqueou a janela do Google. Permita pop-ups e tente novamente.",
+    "auth/cancelled-popup-request": "Outra tentativa de login já estava em andamento.",
+    "auth/unauthorized-domain": "Este endereço não está autorizado no projeto Firebase (Authentication → Settings → Domínios autorizados).",
+    "auth/operation-not-allowed": "O login com Google não está ativo no Firebase (Authentication → Sign-in method).",
+    "auth/invalid-api-key": "A chave da API do Firebase é inválida. Revise o arquivo .env.",
+    "auth/api-key-not-valid": "A chave da API do Firebase é inválida. Revise o arquivo .env.",
+    "auth/configuration-not-found": "Configuração do Firebase Auth não encontrada no projeto.",
+    "auth/network-request-failed": "Falha de rede ao falar com o Firebase. Verifique a conexão.",
+    "auth/wrong-password": "Senha incorreta para este e-mail.",
+    "auth/invalid-credential": "E-mail ou senha inválidos.",
+    "auth/user-not-found": "Não existe conta com este e-mail.",
+    "auth/invalid-email": "Informe um e-mail válido.",
+    "auth/email-already-in-use": "Já existe uma conta com este e-mail.",
+    "auth/weak-password": "A senha precisa ter pelo menos 6 caracteres."
+  };
+  return mapa[codigo] || erro?.message || "Não foi possível concluir o login.";
+}
+
+function irParaDashboard() {
+  localStorage.removeItem("willian_perfil_local");
+  window.location.href = "/dashboard";
+}
+
+/* ------------------- Estado do servidor ------------------ */
+
+async function verificarServidor() {
   try {
-    const resp = await fetch("/api/status");
-    if (!resp.ok) return;
-    const status = await resp.json();
+    const resposta = await fetch("/api/status");
+    if (!resposta.ok) throw new Error();
+    const status = await resposta.json();
+    const integracoes = status.integracoesEnv || {};
+    el.serverDot.classList.add("online");
+    const partes = ["Servidor online"];
+    if (integracoes.unoRouterConfigurado) partes.push("UnoRouter");
+    el.serverLabel.textContent = partes.join(" · ");
 
-    if (!status.integracoesEnv?.firebaseConfigurado) {
-      formSubtitle.textContent = "Configure VITE_FIREBASE_* no arquivo .env para autenticar.";
-      authFeedback.textContent = "Credenciais do Firebase ausentes no .env do servidor.";
-      authFeedback.className = "auth-feedback error";
-      btnSubmit.disabled = true;
-      btnGoogleLogin.disabled = true;
-    } else {
-      formSubtitle.textContent = "Preencha os dados do login ou entre com Google";
+    if (!integracoes.firebaseConfigurado || !firebase) {
+      el.btnLocal.hidden = false;
+      el.subtitulo.textContent = "Firebase não configurado no .env — use o modo local para explorar.";
     }
   } catch {
-    formSubtitle.textContent = "Preencha os dados do login ou entre com Google";
+    el.serverDot.classList.remove("online");
+    el.serverLabel.textContent = "Servidor offline";
+    el.btnLocal.hidden = false;
   }
 }
 
-// =========================================================================
-// PALETAS MONOCROMÁTICAS PERSISTENTES + BRILHO RADIAL DINÂMICO
-// =========================================================================
-function hexParaRgba(hex, alpha) {
-  const limpo = hex.replace("#", "");
-  const r = parseInt(limpo.substring(0, 2), 16);
-  const g = parseInt(limpo.substring(2, 4), 16);
-  const b = parseInt(limpo.substring(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
+verificarServidor();
 
-function aplicarPaletaMonocolor(paleta) {
-  if (!paleta) return;
-  paletaSelecionadaId = paleta.id;
-  localStorage.setItem("walkertech_monocolor_id", String(paleta.id));
-  localStorage.setItem("walkertech_monocolor_hex", paleta.main);
-  localStorage.setItem("walkertech_theme_family", paleta.familia);
+/* ------------------ Login com Google -------------------- */
 
-  const root = document.documentElement;
-  root.style.setProperty("--mono-main", paleta.main);
-  root.style.setProperty("--mono-dark", paleta.dark);
-  root.style.setProperty("--mono-contrast", paleta.contrast);
-  root.style.setProperty("--mono-soft", hexParaRgba(paleta.main, 0.16));
-  root.style.setProperty("--mono-glow", hexParaRgba(paleta.main, 0.34));
-  root.style.setProperty("--mono-glow-ambient", hexParaRgba(paleta.dark, 0.48));
-  root.style.setProperty("--mono-glow-secondary", hexParaRgba(paleta.main, 0.18));
+let carregandoGoogle = false;
 
-  currentSwatchDot.style.backgroundColor = paleta.main;
-  currentPaletteLabel.textContent = `${paleta.nome} (${paleta.id}/50)`;
-
-  renderizarGradePaletas(familiaAtiva);
-}
-
-function renderizarGradePaletas(familia) {
-  familiaAtiva = familia;
-  tabButtons.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.family === familia);
-  });
-
-  const filtradas = PALETAS_MONOCOLOR.filter((p) => p.familia === familia);
-  paletteGrid.innerHTML = "";
-
-  filtradas.forEach((paleta) => {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = `palette-item ${paleta.id === paletaSelecionadaId ? "selected" : ""}`;
-    item.innerHTML = `
-      <span class="palette-item-color" style="background-color: ${paleta.main};"></span>
-      <span>#${paleta.id} ${paleta.nome}</span>
-    `;
-    item.addEventListener("click", () => aplicarPaletaMonocolor(paleta));
-    paletteGrid.appendChild(item);
-  });
-}
-
-btnTogglePalette.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const aberto = !palettePanel.hidden;
-  palettePanel.hidden = aberto;
-  btnTogglePalette.setAttribute("aria-expanded", String(!aberto));
-});
-
-document.addEventListener("click", (e) => {
-  if (!palettePanel.hidden && !palettePanel.contains(e.target) && e.target !== btnTogglePalette) {
-    palettePanel.hidden = true;
-    btnTogglePalette.setAttribute("aria-expanded", "false");
+async function entrarComGoogle() {
+  if (carregandoGoogle) return;
+  if (!firebase) {
+    mostrarErro("O login com Google não está disponível neste servidor. Use o modo local.");
+    el.btnLocal.hidden = false;
+    return;
   }
-});
+  carregandoGoogle = true;
+  mostrarErro("");
+  el.btnGoogle.disabled = true;
+  el.googleIcone.hidden = true;
+  el.googleSpinner.hidden = false;
+  el.googleTexto.textContent = "Conectando ao Google…";
 
-tabButtons.forEach((btn) => {
-  btn.addEventListener("click", () => renderizarGradePaletas(btn.dataset.family));
-});
-
-// =========================================================================
-// AUTENTICAÇÃO VIA FIREBASE AUTH (E-MAIL/SENHA + GOOGLE)
-// =========================================================================
-function definirEstadoCarregamento(carregando, origem = "form") {
-  btnSubmit.disabled = carregando;
-  btnGoogleLogin.disabled = carregando;
-
-  if (carregando) {
-    if (origem === "google") {
-      btnGoogleText.textContent = "Conectando com Google...";
-    } else {
-      btnSubmitText.textContent = modoCadastro ? "CRIANDO CONTA..." : "AUTENTICANDO...";
+  try {
+    await firebase.autenticarComGoogle();
+    irParaDashboard();
+  } catch (erro) {
+    mostrarErro(mensagemFirebase(erro));
+    if (["auth/unauthorized-domain", "auth/operation-not-allowed", "auth/invalid-api-key", "auth/api-key-not-valid", "auth/configuration-not-found"].includes(String(erro?.code))) {
+      el.btnLocal.hidden = false;
     }
-  } else {
-    btnGoogleText.textContent = "Continuar com Google";
-    btnSubmitText.textContent = modoCadastro ? "CADASTRAR E ENTRAR" : "ENTRAR";
+  } finally {
+    carregandoGoogle = false;
+    el.btnGoogle.disabled = false;
+    el.googleIcone.hidden = false;
+    el.googleSpinner.hidden = true;
+    el.googleTexto.textContent = "Continuar com Google";
   }
 }
 
-function traduzirErroFirebase(erro) {
-  switch (erro?.code) {
-    case "auth/invalid-credential":
-    case "auth/wrong-password":
-      return "Usuário ou senha incorretos.";
-    case "auth/user-not-found":
-      return "Usuário não encontrado. Crie um acesso abaixo.";
-    case "auth/email-already-in-use":
-      return "Este usuário já está cadastrado. Faça login.";
-    case "auth/popup-closed-by-user":
-      return "Janela de login do Google fechada antes de concluir.";
-    case "auth/popup-blocked":
-      return "O navegador bloqueou o pop-up do Google. Permita pop-ups e tente novamente.";
-    case "auth/unauthorized-domain":
-      return "Domínio não autorizado no Firebase Authentication (Authorized domains).";
-    case "auth/operation-not-allowed":
-      return "Ative o provedor Google em Authentication > Sign-in method no Firebase.";
-    default:
-      return erro?.message || "Não foi possível autenticar. Verifique suas credenciais.";
-  }
-}
+el.btnGoogle.addEventListener("click", entrarComGoogle);
 
-btnToggleSenha.addEventListener("click", () => {
-  const mostrando = inputSenha.type === "text";
-  inputSenha.type = mostrando ? "password" : "text";
-  iconEyeOff.hidden = !mostrando;
-  iconEyeOn.hidden = mostrando;
+/* ------------------ Login com e-mail -------------------- */
+
+let modoCadastro = false;
+let carregandoEmail = false;
+
+el.btnMostrarEmail.addEventListener("click", () => {
+  el.formEmail.hidden = false;
+  el.btnMostrarEmail.hidden = true;
+  el.inputEmail.focus();
 });
 
-btnToggleMode.addEventListener("click", () => {
+el.btnModoCadastro.addEventListener("click", () => {
   modoCadastro = !modoCadastro;
-  authFeedback.textContent = "";
-  authFeedback.className = "auth-feedback";
-
-  if (modoCadastro) {
-    formSubtitle.textContent = "Crie sua credencial no Firebase Auth";
-    btnSubmitText.textContent = "CADASTRAR E ENTRAR";
-    btnToggleMode.textContent = "Já possui conta? Fazer Login";
-  } else {
-    formSubtitle.textContent = "Preencha os dados do login ou entre com Google";
-    btnSubmitText.textContent = "ENTRAR";
-    btnToggleMode.textContent = "Não tem conta? Criar acesso Firebase";
-  }
+  el.btnEmail.textContent = modoCadastro ? "Criar conta" : "Entrar";
+  el.btnModoCadastro.textContent = modoCadastro ? "Já tenho conta? Entrar" : "Não tem conta? Criar acesso";
+  el.inputSenha.autocomplete = modoCadastro ? "new-password" : "current-password";
+  mostrarErro("");
 });
 
-observarSessao((user) => {
-  if (user) {
-    window.location.href = "/dashboard";
-  }
-});
-
-authForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const usuario = inputUsuario.value.trim();
-  const senha = inputSenha.value;
-
-  if (!usuario || senha.length < 6) {
-    authFeedback.textContent = "Informe o usuário e uma senha com pelo menos 6 caracteres.";
-    authFeedback.className = "auth-feedback error";
+el.formEmail.addEventListener("submit", async (evento) => {
+  evento.preventDefault();
+  if (carregandoEmail) return;
+  if (!firebase) {
+    mostrarErro("O login por e-mail não está disponível neste servidor. Use o modo local.");
+    el.btnLocal.hidden = false;
     return;
   }
 
-  definirEstadoCarregamento(true, "form");
-  authFeedback.textContent = "";
+  const email = el.inputEmail.value.trim();
+  const senha = el.inputSenha.value;
+  if (!email || !email.includes("@")) {
+    mostrarErro("Informe um e-mail válido.");
+    return;
+  }
+  if (senha.length < 6) {
+    mostrarErro("A senha precisa ter pelo menos 6 caracteres.");
+    return;
+  }
+
+  carregandoEmail = true;
+  el.btnEmail.disabled = true;
+  const rotulo = el.btnEmail.textContent;
+  el.btnEmail.textContent = modoCadastro ? "Criando conta…" : "Entrando…";
+  mostrarErro("");
 
   try {
     if (modoCadastro) {
-      await cadastrarUsuario(usuario, senha);
+      await firebase.cadastrarUsuario(email, senha);
     } else {
-      await autenticarUsuario(usuario, senha);
+      await firebase.autenticarUsuario(email, senha);
     }
-
-    authFeedback.textContent = "Sessão autenticada! Redirecionando...";
-    authFeedback.className = "auth-feedback success";
-
-    setTimeout(() => {
-      window.location.href = "/dashboard";
-    }, 350);
+    irParaDashboard();
   } catch (erro) {
-    authFeedback.textContent = traduzirErroFirebase(erro);
-    authFeedback.className = "auth-feedback error";
-    definirEstadoCarregamento(false);
+    mostrarErro(mensagemFirebase(erro));
+  } finally {
+    carregandoEmail = false;
+    el.btnEmail.disabled = false;
+    el.btnEmail.textContent = rotulo;
   }
 });
 
-btnGoogleLogin.addEventListener("click", async () => {
-  definirEstadoCarregamento(true, "google");
-  authFeedback.textContent = "";
+/* --------------------- Modo local ----------------------- */
 
-  try {
-    await autenticarComGoogle();
-    authFeedback.textContent = "Conta Google autenticada! Redirecionando...";
-    authFeedback.className = "auth-feedback success";
-
-    setTimeout(() => {
-      window.location.href = "/dashboard";
-    }, 350);
-  } catch (erro) {
-    authFeedback.textContent = traduzirErroFirebase(erro);
-    authFeedback.className = "auth-feedback error";
-    definirEstadoCarregamento(false);
-  }
+el.btnLocal.addEventListener("click", () => {
+  localStorage.setItem(
+    "willian_perfil_local",
+    JSON.stringify({ nome: "Visitante", email: "Modo local", fotoUrl: "", local: true })
+  );
+  window.location.href = "/dashboard";
 });
 
-// Inicialização
-const paletaInicial =
-  PALETAS_MONOCOLOR.find((p) => p.id === paletaSelecionadaId) || PALETAS_MONOCOLOR[0];
-familiaAtiva = paletaInicial.familia;
-aplicarPaletaMonocolor(paletaInicial);
-carregarMetadadosProjeto();
+/* --------------- Sessão existente / redireção ----------- */
+
+function sessaoNoServidor() {
+  return document.cookie.split(";").some((cookie) => cookie.trim() === "ws_session=active");
+}
+
+try {
+  firebase?.observarSessao?.((usuario) => {
+    if (usuario && sessaoNoServidor()) {
+      window.location.replace("/dashboard");
+    } else if (usuario) {
+      el.subtitulo.textContent = `Sessão encontrada: ${usuario.email || usuario.displayName}. Entre novamente para abrir o painel.`;
+    }
+  });
+} catch {
+  /* Firebase indisponível: modo local continua disponível */
+}
+
+/* --------------------- Frases filosóficas ----------------- */
+
+const FRASES = [
+  { texto: "Só sei que nada sei.", autor: "Sócrates" },
+  { texto: "A vida não examinada não vale a pena ser vivida.", autor: "Sócrates, na Apologia de Platão" },
+  { texto: "Penso, logo existo.", autor: "René Descartes" },
+  { texto: "Sapere aude: ousa servir-te do teu próprio entendimento.", autor: "Horácio, citado por Immanuel Kant" },
+  { texto: "O essencial é invisível aos olhos.", autor: "Antoine de Saint-Exupéry" },
+  { texto: "Tudo vale a pena se a alma não é pequena.", autor: "Fernando Pessoa" },
+  { texto: "A educação é a arma mais poderosa que você pode usar para mudar o mundo.", autor: "Nelson Mandela" },
+  { texto: "A imaginação é mais importante que o conhecimento.", autor: "Albert Einstein" },
+  { texto: "Nós somos o que fazemos repetidamente. A excelência, então, não é um ato, mas um hábito.", autor: "Will Durant" }
+];
+
+let indiceFrase = 0;
+let timerFrases = null;
+
+function renderFrase(indice) {
+  indiceFrase = ((indice % FRASES.length) + FRASES.length) % FRASES.length;
+  const frase = FRASES[indiceFrase];
+  el.quoteTexto.textContent = frase.texto;
+  el.quoteAutor.textContent = frase.autor;
+  Array.from(el.quoteDots.children).forEach((ponto, i) => {
+    ponto.classList.toggle("ativa", i === indiceFrase);
+  });
+}
+
+function montarPontosFrase() {
+  el.quoteDots.innerHTML = FRASES.map(() => "<span></span>").join("");
+  renderFrase(0);
+}
+
+function proximaFrase() {
+  renderFrase(indiceFrase + 1);
+  clearInterval(timerFrases);
+  timerFrases = setInterval(proximaFrase, 14000);
+}
+
+montarPontosFrase();
+el.btnQuoteProxima.addEventListener("click", proximaFrase);
+timerFrases = setInterval(proximaFrase, 14000);

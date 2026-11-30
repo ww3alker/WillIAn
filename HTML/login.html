@@ -1,145 +1,110 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" id="meta-theme-color" content="#090c15" />
-  <title>Acesso ao Sistema</title>
+  <meta name="theme-color" content="#171717" />
+  <title>Entrar — WillIAn</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/CSS/login.css" />
 </head>
 <body>
-  <!-- Fundo Atmosférico Escuro com Brilho Radial -->
-  <div class="ambient-backdrop" aria-hidden="true">
-    <div class="ambient-glow"></div>
-  </div>
+  <div class="ambient" aria-hidden="true"></div>
 
-  <!-- Seletor Dinâmico de 50 Paletas Monocromáticas -->
-  <aside class="palette-dock" aria-label="Personalização de Tema">
-    <button
-      type="button"
-      class="palette-toggle-btn"
-      id="btn-toggle-palette"
-      aria-expanded="false"
-      aria-controls="palette-panel"
-    >
-      <span class="swatch-dot" id="current-swatch-dot"></span>
-      <span id="current-palette-label">Paleta (1/50)</span>
-    </button>
-
-    <div class="palette-panel" id="palette-panel" hidden>
-      <div class="palette-tabs" role="tablist" aria-label="Famílias de cores">
-        <button type="button" class="tab-btn active" data-family="azul" role="tab">Azul</button>
-        <button type="button" class="tab-btn" data-family="verde" role="tab">Verde</button>
-        <button type="button" class="tab-btn" data-family="amarelo" role="tab">Amarelo</button>
-        <button type="button" class="tab-btn" data-family="vermelho" role="tab">Vermelho</button>
+  <div class="auth-page">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="WillIAn">
+        <img src="/ASSETS/WILLIAN.png" alt="" />
+        <span>WillIAn</span>
+      </a>
+      <div class="topbar-right">
+        <span class="server-hint" id="server-hint">
+          <span class="dot" id="server-dot"></span>
+          <span id="server-label">Verificando servidor…</span>
+        </span>
+        <button type="button" class="icon-btn" id="btn-tema" title="Alternar tema" aria-label="Alternar tema">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path id="icone-tema" d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+          </svg>
+        </button>
       </div>
-      <div class="palette-grid" id="palette-grid"></div>
-    </div>
-  </aside>
+    </header>
 
-  <!-- Cartão Central de Autenticação Firebase -->
-  <main class="login-wrapper">
-    <section class="login-card" aria-labelledby="login-heading">
-      <header class="card-header">
-        <div class="brand-badge">
-          <span class="brand-dot"></span>
-          <span id="hero-project-name">Firebase Workspace</span>
-        </div>
-        <h1 id="login-heading">
-          Bem-vindo ao <span class="accent-word" id="brand-accent-name">LOGIN</span>
-        </h1>
-        <p class="card-subtitle" id="form-subtitle">
-          Verificando conexão com Firebase Auth...
-        </p>
-      </header>
+    <main class="auth-main">
+      <div class="auth-grid">
+        <!-- Cartão de autenticação -->
+        <section class="login-card" aria-labelledby="titulo-login">
+          <span class="eyebrow">W3Labs · WillIAn</span>
+          <h1 id="titulo-login">Entrar</h1>
+          <p class="subtitle" id="login-subtitle">Acesse com sua conta Google para continuar.</p>
 
-      <form id="auth-form" novalidate>
-        <div class="input-group">
-          <label for="input-usuario">Usuário ou E-mail</label>
-          <div class="input-field-wrap">
-            <input
-              type="text"
-              id="input-usuario"
-              name="usuario"
-              autocomplete="username"
-              placeholder="seu.usuario ou email@dominio.com"
-              required
-            />
-            <span class="input-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                <circle cx="12" cy="7" r="4" />
+          <button type="button" class="btn btn-google" id="btn-google">
+            <span class="btn-icone" id="google-icone">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
               </svg>
             </span>
-          </div>
-        </div>
-
-        <div class="input-group">
-          <label for="input-senha">Senha</label>
-          <div class="input-field-wrap">
-            <input
-              type="password"
-              id="input-senha"
-              name="senha"
-              autocomplete="current-password"
-              placeholder="Mínimo de 6 caracteres"
-              minlength="6"
-              required
-            />
-            <button
-              type="button"
-              class="input-icon btn-eye"
-              id="btn-toggle-senha"
-              aria-label="Mostrar ou ocultar senha"
-            >
-              <svg id="icon-eye-off" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                <line x1="1" y1="1" x2="23" y2="23" />
-              </svg>
-              <svg id="icon-eye-on" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" hidden>
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <div class="auth-feedback" id="auth-feedback" aria-live="polite"></div>
-
-        <button type="submit" class="btn-submit" id="btn-submit">
-          <span id="btn-submit-text">ENTRAR</span>
-        </button>
-
-        <div class="auth-divider" role="separator">
-          <span>ou</span>
-        </div>
-
-        <button type="button" class="btn-google" id="btn-google-login">
-          <svg class="google-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
-            <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.11-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.23 1.18-3.26 0-6.02-2.2-7-5.16H1.01v3.14C3.05 21.2 7.24 24 12 24Z"/>
-            <path fill="#FBBC05" d="M5 14.01c-.25-.74-.39-1.54-.39-2.36 0-.82.14-1.62.39-2.36V6.15H1.01C.37 7.43 0 8.87 0 10.4c0 1.53.37 2.97 1.01 4.25l3.99-3.14Z"/>
-            <path fill="#EA4335" d="M12 4.75c1.79 0 3.41.62 4.68 1.82l3.51-3.51C18.07 1.19 15.3 0 12 0 7.24 0 3.05 2.8 1.01 6.85l3.99 3.14c.98-2.96 3.74-5.24 7-5.24Z"/>
-          </svg>
-          <span id="btn-google-text">Continuar com Google</span>
-        </button>
-
-        <div class="auth-switch-row">
-          <button type="button" class="btn-link-mode" id="btn-toggle-mode">
-            Não tem conta? Criar acesso Firebase
+            <span class="spinner" id="google-spinner" hidden></span>
+            <span id="google-texto">Continuar com Google</span>
           </button>
-        </div>
-      </form>
-    </section>
 
-    <p class="platform-caption">
-      Autenticação protegida • <strong id="mobile-project-name">Firebase</strong>
-    </p>
-  </main>
+          <div class="msg-box error" id="login-erro" role="alert" hidden></div>
+
+          <div class="divider"><span>ou</span></div>
+
+          <button type="button" class="link-btn" id="btn-mostrar-email">Entrar com e-mail e senha</button>
+
+          <form class="email-form" id="form-email" hidden novalidate>
+            <label class="field">
+              E-mail
+              <input type="email" id="input-email" autocomplete="email" placeholder="voce@exemplo.com" required />
+            </label>
+            <label class="field">
+              Senha
+              <input type="password" id="input-senha" autocomplete="current-password" placeholder="Mínimo 6 caracteres" minlength="6" required />
+            </label>
+            <button type="submit" class="btn btn-primary" id="btn-email">Entrar</button>
+            <button type="button" class="link-btn" id="btn-modo-cadastro">Não tem conta? Criar acesso</button>
+          </form>
+
+          <button type="button" class="link-btn local-btn" id="btn-local" hidden>
+            Entrar em modo local (sem conta)
+          </button>
+        </section>
+
+        <!-- Cartão de frases -->
+        <section class="quote-card" aria-labelledby="titulo-frase">
+          <div class="quote-head">
+            <h2 id="titulo-frase">Para começar bem</h2>
+            <span class="quote-badge">Sabedoria</span>
+          </div>
+
+          <div class="quote-visual" aria-hidden="true">
+            <span class="quote-mark">“</span>
+          </div>
+
+          <figure class="quote-figure">
+            <blockquote id="quote-texto" aria-live="polite">Só sei que nada sei.</blockquote>
+            <figcaption id="quote-autor">Sócrates</figcaption>
+          </figure>
+
+          <div class="quote-actions">
+            <span class="quote-dots" id="quote-dots" aria-hidden="true"></span>
+            <button type="button" class="btn quote-btn" id="btn-quote-proxima">Nova frase</button>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="auth-footer">
+      WillIAn · Autenticação Firebase (Google OAuth 2.0) · W3Labs
+    </footer>
+  </div>
 
   <script type="module" src="/JS/login.js"></script>
 </body>

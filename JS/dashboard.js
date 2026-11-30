@@ -1,4082 +1,3050 @@
-import {
-  collection,
-  getDocs,
-  addDoc,
-  updateDoc,
-  deleteDoc,
-  writeBatch,
-  doc,
-  query,
-  orderBy,
-  serverTimestamp
-} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+// =========================================================================
+// WillIAn — Dashboard
+// Firebase (sessão) · UnoRouter (chat) · ESPN (VarzIA) · Open-Meteo (Agro)
+// Gemini Live (voz) · histórico em localStorage + Firestore
+// =========================================================================
 
 import {
-  observarSessao,
-  sairDaConta,
-  enviarChatServidorStream,
-  salvarMensagemFirestore,
-  listarConversasUsuario,
-  auth,
-  db,
-  GEMINI_DEFAULT_MODEL
-} from "../APIS/Firebase&Gemini/FirebaseGemini.js";
-
-import {
-  listarModelosChatGratuitos,
-  MODELO_PADRAO_UNOROUTER
-} from "../APIS/Unorouter/UnoRouter.js";
-
-import {
-  LIGAS_POPULARES_ESPN,
-  buscarPlacarLiga,
-  buscarClassificacaoLiga,
-  buscarNoticiasLiga,
   buscarEscalacaoPartida,
+  buscarPlacarLiga,
   coletarContextoEsportivoParaIA,
   formatarDataHoraBrasil
-} from "../APIS/ESPN/espnapi.js";
+} from "/APIS/ESPN/espnapi.js";
+import { buscarPluviometriaOpenMeteo } from "/APIS/OpenMeteo/openmeteo.js";
+import { iniciarVozAoVivo, vozDisponivelNoNavegador } from "/JS/gemini-live.js";
 
-import { buscarPluviometriaOpenMeteo } from "../APIS/OpenMeteo/openmeteo.js";
+let firebase = null;
+try {
+  firebase = await import("/APIS/Firebase/FirebaseClient.js");
+} catch (erro) {
+  console.warn("[WillIAn] Firebase indisponível:", erro?.message || erro);
+}
 
-// =========================================================================
-// CONSTANTES DE MARCA, TEMAS DE FUNDO (4 CORES) E PROMPTS MARKDOWN
-// =========================================================================
-const BRAND_NAME = "W3Labs WillIAn";
-const SETTINGS_STORAGE_KEY = "w3labs_willian_settings_v8";
-const MONOCOLOR_STORAGE_KEY = "walkertech_monocolor_hex";
-const THEME_FAMILY_STORAGE_KEY = "walkertech_theme_family";
+let unoRouter = null;
+try {
+  unoRouter = await import("/APIS/Unorouter/UnoRouter.js");
+} catch (erro) {
+  console.warn("[WillIAn] UnoRouter indisponível, usando rota direta:", erro?.message || erro);
+}
 
-const TEMAS_FUNDO_DASHBOARD = {
-  verde: {
-    id: "verde",
-    nome: "Verde",
-    metaTheme: "#052116",
-    accent: "#22c55e",
-    chartColors: ["#22c55e", "#34d399", "#a3e635", "#fbbf24", "#38bdf8", "#f87171"],
-    sliceBorder: "#082b1e"
-  },
-  amarelo: {
-    id: "amarelo",
-    nome: "Amarelo",
-    metaTheme: "#241a05",
-    accent: "#fbbf24",
-    chartColors: ["#fbbf24", "#f59e0b", "#fde047", "#34d399", "#60a5fa", "#fb7185"],
-    sliceBorder: "#2f2207"
-  },
-  azul: {
-    id: "azul",
-    nome: "Azul",
-    metaTheme: "#07152e",
-    accent: "#4ea8ff",
-    chartColors: ["#4ea8ff", "#38bdf8", "#10b981", "#fbbf24", "#a855f7", "#fb7185"],
-    sliceBorder: "#0a1b3b"
-  },
-  vermelho: {
-    id: "vermelho",
-    nome: "Vermelho",
-    metaTheme: "#250810",
-    accent: "#fb7185",
-    chartColors: ["#fb7185", "#ef4444", "#f97316", "#fbbf24", "#38bdf8", "#a855f7"],
-    sliceBorder: "#330b15"
-  }
+const $ = (id) => document.getElementById(id);
+
+const estado = {
+  usuario: null,
+  local: false,
+  conversas: [],
+  conversaAtualId: null,
+  modelos: [],
+  modelo: localStorage.getItem("willian_modelo") || "gpt-5.4:free",
+  defaultModel: "",
+  gerando: false,
+  abort: null,
+  view: "chat",
+  liga: "bra.1",
+  espnCache: {},
+  eventosEspn: {},
+  escalacaoCache: {},
+  escalacaoAtual: null,
+  anexos: [],
+  anexosSeq: 0,
+  canvasAberto: false,
+  agro: null,
+  agroFerramenta: null,
+  agroRevisaoTipo: "Trator",
+  status: null,
+  voz: null,
+  vozIniciando: false,
+  appIniciado: false
 };
 
-const INSTRUCAO_MARKDOWN_E_CHARTS = `
-FORMATAÇÃO OBRIGATÓRIA EM MARKDOWN E GOOGLE CHARTS:
-1. Formate TODAS as suas respostas exclusivamente em Markdown limpo e estruturado: use títulos (\`##\` e \`###\`), listas com marcadores ou numeradas, listas de tarefas (\`- [ ]\`), **negrito** para destaques, citações (\`>\`), tabelas Markdown (\`| Coluna 1 | Coluna 2 |\`) para comparações/dados e blocos de código (\`\`\`linguagem) quando aplicável.
-2. Sempre que o usuário pedir um gráfico OU quando a resposta envolver comparação numérica, distribuição percentual, evolução temporal, estatísticas, pluviometria (mm), estoque, produção ou placares/estatísticas esportivas, inclua um bloco de gráfico Google Charts no formato exato abaixo:
-\`\`\`chart
-{
-  "type": "PieChart",
-  "title": "Título do Gráfico",
-  "columns": [
-    ["string", "Categoria"],
-    ["number", "Valor"]
-  ],
-  "rows": [
-    ["Item A", 10],
-    ["Item B", 25]
-  ]
-}
-\`\`\`
-Tipos suportados em "type": "PieChart", "ColumnChart", "BarChart", "LineChart", "AreaChart".
-Nunca coloque comentários dentro do JSON do bloco \`\`\`chart.`;
-
-const SYSTEM_PROMPT_GERAL_GEMINI = `Você é o assistente inteligente do W3Labs WillIAn. Responda em Português do Brasil de forma clara, completa, precisa e direta ao ponto na primeira frase.
-${INSTRUCAO_MARKDOWN_E_CHARTS}`;
-
-const SYSTEM_PROMPT_VARZIA_GEMINI = `Você é a VarzIA, especialista em esportes do W3Labs WillIAn. Responda em Português do Brasil de forma natural, clara, completa, bem estruturada e objetiva.
-
-Regras de resposta:
-1. Responda qualquer pergunta sobre esportes (futebol brasileiro e mundial, campeonatos, jogos ao vivo, escalações, tabelas, regras, táticas, história, recordes, comparações entre jogadores/times, NBA, NFL, Fórmula 1, tênis, lutas, Olimpíadas, curiosidades, etc.) com clareza e profundidade, utilizando tabelas Markdown para classificações/estatísticas, títulos, negrito e listas.
-2. Quando houver dados em tempo real da ESPN Brasil fornecidos abaixo e a pergunta envolver jogos atuais, placares, horários, escalações, classificação ou notícias recentes, incorpore essas informações de forma natural e precisa.
-3. Quando a pergunta for sobre história dos esportes, regras, táticas ou opiniões técnicas que não dependem do placar de hoje, responda diretamente com seu conhecimento completo sem dizer que "não consta no feed".
-4. Vá direto ao ponto na primeira frase, sem introduções robóticas.
-${INSTRUCAO_MARKDOWN_E_CHARTS}`;
-
-const SYSTEM_PROMPT_AGRO_GEMINI = `Você é o especialista Agro do W3Labs WillIAn, focado em agronomia, pecuária, agricultura de precisão e gestão integrada do agronegócio brasileiro e mundial. Responda em Português do Brasil de forma natural, prática, técnica e objetiva.
-
-Regras de resposta:
-1. Utilize obrigatoriamente os dados interligados do Firestore da fazenda fornecidos no contexto abaixo (Propriedades, Unidades/Talhões, Plantio, Colheita, Pluviômetro em mm via Open-Meteo, Estoque de Diesel, Inventário, Revisões de Máquinas, Porcentagem de Salário/Comissões e Manuais Técnicos) sempre que a pergunta envolver a operação, custos, saldos, planejamento, manutenção ou produtividade da propriedade.
-2. Cruze as informações entre os módulos (ex: saldo de diesel vs consumo de máquinas, horas trabalhadas vs próximas revisões, produção colhida vs porcentagem de salário/comissão, chuva acumulada em mm vs janela de plantio/colheita, manuais cadastrados vs regulagem de equipamentos).
-3. Estruture as respostas em Markdown completo com tabelas para balanços/inventário/chuvas, negrito para números e alertas críticos, e listas organizadas.
-4. Sempre que recomendar defensivos, dosagens ou intervenções químicas/veterinárias, inclua de forma breve a validação com um engenheiro agrônomo ou médico veterinário conforme a realidade local.
-5. Vá direto ao ponto na primeira frase, sem introduções robóticas.
-${INSTRUCAO_MARKDOWN_E_CHARTS}`;
-
-const SYSTEM_PROMPT_ROTINAS_GEMINI = `Você é o planejador de produtividade do W3Labs WillIAn. Organize as rotinas programadas do usuário em Português do Brasil com foco prático, priorização por horário e categoria (Agro, Estudos, Esportes, Geral) em Markdown completo com checkboxes, tabela de horários e gráfico quando pertinente.
-${INSTRUCAO_MARKDOWN_E_CHARTS}`;
-
-// =========================================================================
-// CATÁLOGO BASE LOCAL DE MODELOS (GARANTE INICIALIZAÇÃO INSTANTÂNEA)
-// =========================================================================
-function construirCatalogoLocalBase() {
-  const unoBase = listarModelosChatGratuitos().map((m) => ({
-    id: m.id,
-    nome: m.nome,
-    provedor: "unorouter",
-    subProvedor: "UnoRouter",
-    contexto: m.contexto || "128K",
-    descricao: `UnoRouter gratuito • Contexto ${m.contexto || "128K"}`,
-    badge: ":free",
-    gratuito: true,
-    disponivel: true
-  }));
-
-  return [
-    {
-      id: "auto",
-      nome: "Auto (Inteligente)",
-      provedor: "auto",
-      subProvedor: "Roteamento Dinâmico",
-      contexto: "Dinâmico",
-      descricao: "Escolhe o melhor modelo automaticamente conforme o prompt",
-      badge: "Auto",
-      gratuito: false,
-      disponivel: true
-    },
-    {
-      id: "4-hydrogen",
-      nome: "4 Hydrogen",
-      provedor: "gemini",
-      subProvedor: "Google Gemini",
-      contexto: "1M",
-      descricao: "Principal • Rápido, preciso e otimizado para Markdown",
-      badge: "Rápido",
-      gratuito: false,
-      disponivel: true
-    },
-    {
-      id: "4-neon",
-      nome: "4 Neon",
-      provedor: "gemini",
-      subProvedor: "Google Gemini",
-      contexto: "1M",
-      descricao: "Raciocínio avançado para código, Agro e análises complexas",
-      badge: "Pro",
-      gratuito: false,
-      disponivel: true
-    },
-    {
-      id: "gemini-2.5-flash",
-      nome: "Gemini 2.5 Flash",
-      provedor: "gemini",
-      subProvedor: "Google Gemini",
-      contexto: "1M",
-      descricao: "Versátil e ideal para tarefas do dia a dia",
-      badge: "1M",
-      gratuito: false,
-      disponivel: true
-    },
-    {
-      id: "gemini-2.5-flash-lite",
-      nome: "Gemini 2.5 Flash Lite",
-      provedor: "gemini",
-      subProvedor: "Google Gemini",
-      contexto: "1M",
-      descricao: "Baixíssima latência para respostas rápidas",
-      badge: "Lite",
-      gratuito: false,
-      disponivel: true
-    },
-    {
-      id: "gemini-2.5-pro",
-      nome: "Gemini 2.5 Pro",
-      provedor: "gemini",
-      subProvedor: "Google Gemini",
-      contexto: "1M",
-      descricao: "Máxima profundidade analítica e raciocínio complexo",
-      badge: "Pro",
-      gratuito: false,
-      disponivel: true
-    },
-    ...unoBase
-  ];
-}
-
-// =========================================================================
-// INTEGRAÇÃO GOOGLE CHARTS (NÃO BLOQUEANTE + TEMA DINÂMICO)
-// =========================================================================
-let googleChartsProntoPromise = null;
-
-function garantirGoogleChartsCarregado(timeoutMs = 3500) {
-  if (googleChartsProntoPromise) return googleChartsProntoPromise;
-
-  googleChartsProntoPromise = new Promise((resolve) => {
-    const inicio = Date.now();
-    const iniciar = () => {
-      if (window.google?.visualization?.DataTable) {
-        resolve(window.google);
-        return;
-      }
-      if (window.google?.charts) {
-        try {
-          window.google.charts.load("current", { packages: ["corechart"] });
-          window.google.charts.setOnLoadCallback(() => resolve(window.google));
-        } catch {
-          resolve(null);
-        }
-        return;
-      }
-      if (Date.now() - inicio >= timeoutMs) {
-        resolve(null);
-        return;
-      }
-      setTimeout(iniciar, 140);
-    };
-    iniciar();
-  });
-
-  return googleChartsProntoPromise;
-}
-
-function obterTemaAtivoObj() {
-  return TEMAS_FUNDO_DASHBOARD[configAtual?.themeColor] || TEMAS_FUNDO_DASHBOARD.azul;
-}
-
-function drawChart() {
-  const container = document.getElementById("chart_div");
-  if (!container || !window.google?.visualization) return;
-
-  const tema = obterTemaAtivoObj();
-  const data = new window.google.visualization.DataTable();
-  data.addColumn("string", "Categoria");
-  data.addColumn("number", "Distribuição");
-  data.addRows([
-    ["Chat & Código", 34],
-    ["Agro & Clima", 28],
-    ["VarzIA Esportes", 22],
-    ["Estudos & Rotinas", 16]
-  ]);
-
-  const options = {
-    title: "Distribuição Dinâmica do Workspace W3Labs WillIAn",
-    width: Math.min(540, (container.parentElement?.clientWidth || 460) - 28),
-    height: 300,
-    backgroundColor: "transparent",
-    colors: tema.chartColors,
-    titleTextStyle: { color: "#f1f5f9", fontSize: 15, bold: true },
-    legend: { position: "bottom", textStyle: { color: "#cbd5e1", fontSize: 12 } },
-    pieSliceBorderColor: tema.sliceBorder
-  };
-
-  const chart = new window.google.visualization.PieChart(container);
-  chart.draw(data, options);
-}
-
-window.drawChart = drawChart;
-
-async function renderizarGraficoGoogleCharts(elementoAlvo, config) {
-  if (!elementoAlvo || !config) return;
-  const g = await garantirGoogleChartsCarregado();
-  if (!g?.visualization?.DataTable) {
-    elementoAlvo.innerHTML = `<p class="chart-error-msg">Biblioteca Google Charts indisponível no momento.</p>`;
-    return;
-  }
-
-  try {
-    const tema = obterTemaAtivoObj();
-    const data = new window.google.visualization.DataTable();
-    const colunas = Array.isArray(config.columns) ? config.columns : [];
-    const linhas = Array.isArray(config.rows) ? config.rows : [];
-
-    if (colunas.length === 0 || linhas.length === 0) {
-      elementoAlvo.innerHTML = `<p class="chart-error-msg">Dados insuficientes para gerar o gráfico.</p>`;
-      return;
-    }
-
-    colunas.forEach(([tipo, rotulo]) => {
-      data.addColumn(tipo || "string", rotulo || "");
-    });
-
-    const linhasNormalizadas = linhas.map((row) =>
-      row.map((celula, idx) => {
-        const tipoCol = colunas[idx]?.[0];
-        return tipoCol === "number" ? Number(celula) || 0 : String(celula ?? "");
-      })
-    );
-    data.addRows(linhasNormalizadas);
-
-    const larguraDisponivel = Math.max(
-      260,
-      Math.min(640, (elementoAlvo.parentElement?.clientWidth || 520) - 24)
-    );
-
-    const tipoGrafico = config.type || "PieChart";
-    const options = {
-      title: config.title || "Análise Gráfica",
-      width: config.width || larguraDisponivel,
-      height: config.height || 300,
-      backgroundColor: "transparent",
-      titleTextStyle: { color: "#f1f5f9", fontSize: 14, bold: true },
-      legend: { position: "bottom", textStyle: { color: "#cbd5e1", fontSize: 12 } },
-      hAxis: {
-        textStyle: { color: "#94a3b8", fontSize: 11 },
-        gridlines: { color: "rgba(255,255,255,0.08)" }
-      },
-      vAxis: {
-        textStyle: { color: "#94a3b8", fontSize: 11 },
-        gridlines: { color: "rgba(255,255,255,0.08)" }
-      },
-      colors: tema.chartColors,
-      pieSliceBorderColor: tema.sliceBorder,
-      ...(config.options || {})
-    };
-
-    const mapaVisualizacoes = {
-      PieChart: window.google.visualization.PieChart,
-      ColumnChart: window.google.visualization.ColumnChart,
-      BarChart: window.google.visualization.BarChart,
-      LineChart: window.google.visualization.LineChart,
-      AreaChart: window.google.visualization.AreaChart
-    };
-
-    const ChartClass = mapaVisualizacoes[tipoGrafico] || window.google.visualization.PieChart;
-    elementoAlvo.innerHTML = "";
-    const chart = new ChartClass(elementoAlvo);
-    chart.draw(data, options);
-  } catch (erro) {
-    console.warn("Erro ao desenhar Google Chart:", erro);
-    elementoAlvo.innerHTML = `<p class="chart-error-msg">Não foi possível renderizar o gráfico: ${escaparHtml(erro.message)}</p>`;
-  }
-}
-
-async function hidratarGraficosNoContainer(container) {
-  if (!container) return;
-  const slots = container.querySelectorAll(".ai-google-chart-slot[data-chart-json]");
-  for (const slot of slots) {
-    try {
-      const jsonBruto = decodeURIComponent(slot.dataset.chartJson || "");
-      const config = JSON.parse(jsonBruto);
-      await renderizarGraficoGoogleCharts(slot, config);
-    } catch {
-      slot.innerHTML = `<p class="chart-error-msg">Formato de gráfico inválido.</p>`;
-    }
-  }
-}
-
-function rehidratarGraficosVisiveis() {
-  document.querySelectorAll(".msg-bubble.model").forEach((balao) => {
-    hidratarGraficosNoContainer(balao);
-  });
-  if (!document.getElementById("default-chart-wrapper")?.hidden) {
-    drawChart();
-  }
-  if (telaAtual === "agro" && estadoAgro.pluviometriaAtual) {
-    renderizarMiniGraficoPluviometriaAgro(estadoAgro.pluviometriaAtual);
-  }
-}
-
-window.addEventListener("resize", rehidratarGraficosVisiveis);
-
-// =========================================================================
-// ELEMENTOS DA INTERFACE
-// =========================================================================
-const sidebar = document.getElementById("sidebar");
-const sidebarBackdrop = document.getElementById("sidebar-backdrop");
-const btnMobileMenu = document.getElementById("btn-mobile-menu");
-const btnCollapseSidebar = document.getElementById("btn-collapse-sidebar");
-const btnNewChat = document.getElementById("btn-new-chat");
-const btnBrandHome = document.getElementById("btn-brand-home");
-const brandTitleText = document.getElementById("brand-title-text");
-const btnLogout = document.getElementById("btn-logout");
-const btnInstallApp = document.getElementById("btn-install-app");
-
-// Topbar & Theme Switcher
-const metaThemeColor = document.getElementById("meta-theme-color");
-const topbarModeLabel = document.getElementById("topbar-mode-label");
-const topbarActiveModelBadge = document.getElementById("topbar-active-model-badge");
-const heroProvidersSummary = document.getElementById("hero-providers-summary");
-
-// Busca e Histórico Lateral
-const btnSearchChats = document.getElementById("btn-search-chats");
-const sidebarSearchBox = document.getElementById("sidebar-search-box");
-const sidebarSearchInput = document.getElementById("sidebar-search-input");
-const btnToggleHistory = document.getElementById("btn-toggle-history");
-const historyChevron = document.getElementById("history-chevron");
-const historyList = document.getElementById("history-list");
-
-// Perfil e Views
-const userAvatar = document.getElementById("user-avatar");
-const userDisplayName = document.getElementById("user-display-name");
-const userStatusBadge = document.getElementById("user-status-badge");
-const ambientGlow = document.getElementById("ambient-glow");
-const viewChat = document.getElementById("view-chat");
-const viewScheduled = document.getElementById("view-scheduled");
-const viewStudies = document.getElementById("view-studies");
-const viewSports = document.getElementById("view-sports");
-const viewAgro = document.getElementById("view-agro");
-const viewSettings = document.getElementById("view-settings");
-const promptDock = document.getElementById("prompt-dock");
-const promptWrapper = document.getElementById("prompt-wrapper");
-const studyQuickChips = document.getElementById("study-quick-chips");
-
-// Badges Sidebar
-const navBadgeScheduled = document.getElementById("nav-badge-scheduled");
-const navBadgeStudies = document.getElementById("nav-badge-studies");
-const navBadgeAgro = document.getElementById("nav-badge-agro");
-
-// Gráfico Exemplo (#chart_div)
-const defaultChartWrapper = document.getElementById("default-chart-wrapper");
-const btnCloseDefaultChart = document.getElementById("btn-close-default-chart");
-const actionDemoGoogleChart = document.getElementById("action-demo-google-chart");
-
-// Programado (Rotinas)
-const scheduledForm = document.getElementById("scheduled-form");
-const scheduledInputTitle = document.getElementById("scheduled-input-title");
-const scheduledInputTime = document.getElementById("scheduled-input-time");
-const scheduledInputCategory = document.getElementById("scheduled-input-category");
-const scheduledInputPriority = document.getElementById("scheduled-input-priority");
-const scheduledList = document.getElementById("scheduled-list");
-const btnScheduledAiPlan = document.getElementById("btn-scheduled-ai-plan");
-const schedKpiTotal = document.getElementById("sched-kpi-total");
-const schedKpiPending = document.getElementById("sched-kpi-pending");
-const schedKpiDone = document.getElementById("sched-kpi-done");
-
-// Estudos e Notebooks
-const btnOpenNewNotebook = document.getElementById("btn-open-new-notebook");
-const newNotebookPanel = document.getElementById("new-notebook-panel");
-const btnCancelNewNotebook = document.getElementById("btn-cancel-new-notebook");
-const inputNotebookTitle = document.getElementById("input-notebook-title");
-const inputNotebookTopic = document.getElementById("input-notebook-topic");
-const notebooksList = document.getElementById("notebooks-list");
-
-// VarzIA Hub + Chat
-const varziaWelcomeBox = document.getElementById("varzia-welcome-box");
-const varziaWelcomeTitle = document.getElementById("varzia-welcome-title");
-const varziaLastSync = document.getElementById("varzia-last-sync");
-const varziaLeaguesBar = document.getElementById("varzia-leagues-bar");
-const varziaKpiLeague = document.getElementById("varzia-kpi-league");
-const varziaKpiMatches = document.getElementById("varzia-kpi-matches");
-const varziaKpiLive = document.getElementById("varzia-kpi-live");
-const varziaKpiLeader = document.getElementById("varzia-kpi-leader");
-const varziaGamesGrid = document.getElementById("varzia-games-grid");
-const varziaStandingsWrap = document.getElementById("varzia-standings-wrap");
-const varziaStandingsTitle = document.getElementById("varzia-standings-title");
-const varziaNewsGrid = document.getElementById("varzia-news-grid");
-const varziaPanelGames = document.getElementById("varzia-panel-games");
-const varziaPanelStandings = document.getElementById("varzia-panel-standings");
-const varziaPanelNews = document.getElementById("varzia-panel-news");
-const btnVarziaRefresh = document.getElementById("btn-varzia-refresh");
-const btnVarziaAiRound = document.getElementById("btn-varzia-ai-round");
-const btnVarziaChartStandings = document.getElementById("btn-varzia-chart-standings");
-const btnVarziaShowHub = document.getElementById("btn-varzia-show-hub");
-const varziaChatToolbar = document.getElementById("varzia-chat-toolbar");
-const varziaToolbarLeague = document.getElementById("varzia-toolbar-league");
-const varziaChatFeed = document.getElementById("varzia-chat-feed");
-
-// Agro Central + Modal Firestore
-const agroWelcomeBox = document.getElementById("agro-welcome-box");
-const agroWelcomeTitle = document.getElementById("agro-welcome-title");
-const agroSyncSummary = document.getElementById("agro-sync-summary");
-const agroCityInput = document.getElementById("agro-city-input");
-const btnAgroUpdateWeather = document.getElementById("btn-agro-update-weather");
-const btnAgroFullReport = document.getElementById("btn-agro-full-report");
-const btnAgroAskWeather = document.getElementById("btn-agro-ask-weather");
-const agroForecastStrip = document.getElementById("agro-forecast-strip");
-const agroClimateLocation = document.getElementById("agro-climate-location");
-const agroClimateSoil = document.getElementById("agro-climate-soil");
-const agroMiniChart = document.getElementById("agro-mini-chart");
-const agroChatFeed = document.getElementById("agro-chat-feed");
-const agroChatToolbar = document.getElementById("agro-chat-toolbar");
-const btnAgroShowCards = document.getElementById("btn-agro-show-cards");
-const agroToolbarRain = document.getElementById("agro-toolbar-rain");
-
-const agroModalBackdrop = document.getElementById("agro-modal-backdrop");
-const agroModalTitle = document.getElementById("agro-modal-title");
-const btnCloseAgroModal = document.getElementById("btn-close-agro-modal");
-const agroModalForm = document.getElementById("agro-modal-form");
-const agroModalFields = document.getElementById("agro-modal-fields");
-const btnAgroAskAi = document.getElementById("btn-agro-ask-ai");
-const agroModalRecordsCount = document.getElementById("agro-modal-records-count");
-const agroModalRecordsList = document.getElementById("agro-modal-records-list");
-
-// Chat & Prompt Principal
-const heroWelcome = document.getElementById("hero-welcome");
-const heroWelcomeTitle = document.getElementById("hero-welcome-title");
-const chatFeed = document.getElementById("chat-feed");
-const promptForm = document.getElementById("prompt-form");
-const promptInput = document.getElementById("prompt-input");
-const btnSendPrompt = document.getElementById("btn-send-prompt");
-const btnVoiceInput = document.getElementById("btn-voice-input");
-
-// Dropdowns da Barra (+ e Seletor Dinâmico de Modelos)
-const btnAttach = document.getElementById("btn-attach");
-const attachDropdown = document.getElementById("attach-dropdown");
-const actionUploadFile = document.getElementById("action-upload-file");
-const actionOpenScheduledFromTools = document.getElementById("action-open-scheduled-from-tools");
-const actionOpenStudiesFromTools = document.getElementById("action-open-studies-from-tools");
-const actionOpenSportsFromTools = document.getElementById("action-open-sports-from-tools");
-const actionOpenAgroFromTools = document.getElementById("action-open-agro-from-tools");
-
-const modelSelector = document.getElementById("model-selector");
-const btnModelSelector = document.getElementById("btn-model-selector");
-const modelDropdownMenu = document.getElementById("model-dropdown-menu");
-const modelPrimaryOptions = document.getElementById("model-primary-options");
-const modelTriggerName = document.getElementById("model-trigger-name");
-const modelTriggerDot = document.getElementById("model-trigger-dot");
-const modelTriggerLevel = document.getElementById("model-trigger-level");
-const dynamicModelsList = document.getElementById("dynamic-models-list");
-const modelSearchInput = document.getElementById("model-search-input");
-const modelCountPill = document.getElementById("model-count-pill");
-const btnRefreshModels = document.getElementById("btn-refresh-models");
-const btnReasoningToggle = document.getElementById("btn-reasoning-toggle");
-const reasoningSublist = document.getElementById("reasoning-sublist");
-const reasoningBadgeLabel = document.getElementById("reasoning-badge-label");
-
-// Configurações
-const btnCloseSettings = document.getElementById("btn-close-settings");
-const settingsActiveColorLabel = document.getElementById("settings-active-color-label");
-const settingsAccentColor = document.getElementById("settings-accent-color");
-const settingsGlowToggle = document.getElementById("settings-glow-toggle");
-const settingsDefaultModel = document.getElementById("settings-default-model");
-const settingsModelsCountBadge = document.getElementById("settings-models-count-badge");
-const settingsDefaultReasoning = document.getElementById("settings-default-reasoning");
-const settingsStreamToggle = document.getElementById("settings-stream-toggle");
-const settingsVoiceLang = document.getElementById("settings-voice-lang");
-const settingsVoiceAutosend = document.getElementById("settings-voice-autosend");
-const settingsFirebaseBadge = document.getElementById("settings-firebase-badge");
-const settingsIntegrationStatus = document.getElementById("settings-integration-status");
-const settingsUserName = document.getElementById("settings-user-name");
-const settingsUserEmail = document.getElementById("settings-user-email");
-const btnExportMarkdown = document.getElementById("btn-export-markdown");
-const btnExportHistory = document.getElementById("btn-export-history");
-const btnResetSettings = document.getElementById("btn-reset-settings");
-
-// =========================================================================
-// ESTADO DA APLICAÇÃO E CONFIGURAÇÕES PERSISTENTES
-// =========================================================================
-const temaSalvoLogin = localStorage.getItem(THEME_FAMILY_STORAGE_KEY);
-const temaInicial = TEMAS_FUNDO_DASHBOARD[temaSalvoLogin] ? temaSalvoLogin : "azul";
-
-const configuracoesPadrao = {
-  themeColor: temaInicial,
-  accentColor:
-    localStorage.getItem(MONOCOLOR_STORAGE_KEY) ||
-    TEMAS_FUNDO_DASHBOARD[temaInicial].accent,
-  ambientGlow: true,
-  defaultModel: "4-hydrogen",
-  reasoningLevel: "Alto",
-  streaming: true,
-  voiceLang: "pt-BR",
-  voiceAutoSend: true
-};
-
-let configAtual = carregarConfiguracoes();
-let catalogoModelos = construirCatalogoLocalBase();
-let filtroProvedorModelos = "all";
-let buscaModelosTermo = "";
-
-let statusServidor = {
-  firebaseConfigurado: false,
-  geminiConfigurado: true,
-  unoRouterConfigurado: true,
-  envProtegido: true
-};
-let usuarioAtual = null;
-let conversaAtualId = `chat_${Date.now()}`;
-let notebookAtivoId = null;
-let historicoMensagens = [];
-let telaAtual = "chat";
-let eventoInstalacaoPWA = null;
-let reconhecimentoVozAtivo = null;
-let ditandoVoz = false;
-
-const estadoRotinas = {
-  lista: [],
-  filtro: "all"
-};
-
-const estadoVarzIA = {
-  historicoAtual: [],
-  processando: false,
-  ligaAtiva: LIGAS_POPULARES_ESPN[0],
-  abaAtiva: "games",
-  eventos: [],
-  classificacao: [],
-  noticias: [],
-  carregando: false,
-  ultimaSincronizacao: null
-};
-
-const estadoAgro = {
-  historicoAtual: [],
-  processando: false,
-  registros: [],
-  categoriaModalAtiva: null,
-  pluviometriaAtual: null
-};
-
-function carregarConfiguracoes() {
-  try {
-    const salvo = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || "{}");
-    const combinado = { ...configuracoesPadrao, ...salvo };
-    if (!TEMAS_FUNDO_DASHBOARD[combinado.themeColor]) {
-      combinado.themeColor = "azul";
-    }
-    return combinado;
-  } catch {
-    return { ...configuracoesPadrao };
-  }
-}
-
-function salvarConfiguracoes() {
-  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(configAtual));
-  localStorage.setItem(THEME_FAMILY_STORAGE_KEY, configAtual.themeColor);
-  localStorage.setItem(MONOCOLOR_STORAGE_KEY, configAtual.accentColor);
-}
-
-function selecionarCorDeFundoTema(corId, manterAccentCustom = false) {
-  const tema = TEMAS_FUNDO_DASHBOARD[corId] || TEMAS_FUNDO_DASHBOARD.azul;
-  configAtual.themeColor = tema.id;
-  if (!manterAccentCustom) {
-    configAtual.accentColor = tema.accent;
-  }
-  salvarConfiguracoes();
-  aplicarConfiguracoesNaInterface();
-  rehidratarGraficosVisiveis();
-}
-
-function atualizarModoTelaInicial() {
-  const estaNaTelaInicialChat =
-    telaAtual === "chat" &&
-    historicoMensagens.length === 0 &&
-    !heroWelcome.hidden &&
-    Boolean(defaultChartWrapper?.hidden);
-  const estaNaTelaInicialSports =
-    telaAtual === "sports" &&
-    estadoVarzIA.historicoAtual.length === 0 &&
-    !varziaWelcomeBox?.hidden;
-  const estaNaTelaInicialAgro =
-    telaAtual === "agro" && !agroWelcomeBox?.hidden;
-
-  document.body.classList.toggle("welcome-mode", estaNaTelaInicialChat);
-  document.body.classList.toggle("sports-welcome-mode", estaNaTelaInicialSports);
-  document.body.classList.toggle("agro-welcome-mode", estaNaTelaInicialAgro);
-  document.body.classList.toggle("studies-mode", telaAtual === "studies");
-  document.body.classList.toggle("scheduled-mode", telaAtual === "scheduled");
-  document.body.classList.toggle("sports-mode", telaAtual === "sports");
-  document.body.classList.toggle("agro-mode", telaAtual === "agro");
-}
-
-function aplicarConfiguracoesNaInterface() {
-  const tema = obterTemaAtivoObj();
-  document.title = BRAND_NAME;
-  if (brandTitleText) brandTitleText.textContent = BRAND_NAME;
-
-  document.body.setAttribute("data-theme-color", tema.id);
-  document.documentElement.style.setProperty("--accent-blue", configAtual.accentColor || tema.accent);
-  if (metaThemeColor) metaThemeColor.setAttribute("content", tema.metaTheme);
-  if (ambientGlow) ambientGlow.hidden = !configAtual.ambientGlow;
-
-  if (settingsActiveColorLabel) {
-    settingsActiveColorLabel.textContent = `${tema.nome} (${(configAtual.accentColor || tema.accent).toUpperCase()})`;
-  }
-  if (settingsAccentColor) settingsAccentColor.value = configAtual.accentColor || tema.accent;
-  if (settingsGlowToggle) settingsGlowToggle.checked = configAtual.ambientGlow;
-  if (settingsDefaultReasoning) settingsDefaultReasoning.value = configAtual.reasoningLevel;
-  if (settingsStreamToggle) settingsStreamToggle.checked = configAtual.streaming;
-  if (settingsVoiceLang) settingsVoiceLang.value = configAtual.voiceLang;
-  if (settingsVoiceAutosend) settingsVoiceAutosend.checked = configAtual.voiceAutoSend;
-
-  document.querySelectorAll("[data-theme-bg]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.themeBg === tema.id);
-  });
-
-  document.querySelectorAll(".swatch-btn").forEach((btn) => {
-    btn.classList.toggle(
-      "active",
-      btn.dataset.color?.toLowerCase() === (configAtual.accentColor || "").toLowerCase()
-    );
-  });
-
-  atualizarNivelRaciocinio(configAtual.reasoningLevel, false);
-}
-
-// =========================================================================
-// PARSER MARKDOWN COMPLETO + GOOGLE CHARTS + CÓPIA SEGURA
-// =========================================================================
-function escaparHtml(str) {
-  return String(str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function formatarInlineMarkdown(linhaEscapada) {
-  const tokensInline = [];
-  const guardarToken = (html) => {
-    const idx = tokensInline.length;
-    tokensInline.push(html);
-    return `@@MD_INLINE_${idx}@@`;
-  };
-
-  // 1. Isola código inline primeiro para não corromper _ ou * dentro de identificadores
-  let processado = String(linhaEscapada || "").replace(/`([^`]+)`/g, (_m, code) =>
-    guardarToken(`<code class="md-inline-code">${code}</code>`)
+const LIGAS = [
+  { liga: "bra.1", nome: "Brasileirão", sigla: "BRA" },
+  { liga: "conmebol.libertadores", nome: "Libertadores", sigla: "LIB" },
+  { liga: "conmebol.sudamericana", nome: "Sul-Americana", sigla: "SUL" },
+  { liga: "uefa.champions", nome: "Champions", sigla: "UCL" }
+];
+
+const ICONE_TEMA_ESCURO = "#i-sol";
+const ICONE_TEMA_CLARO = "#i-lua";
+
+/* ========================= Utilitários ========================= */
+
+function escaparHtml(texto) {
+  return String(texto ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
   );
+}
 
-  // 2. Isola links Markdown [texto](https://...) para proteger underscores na URL
-  processado = processado.replace(
+function iniciais(nome) {
+  const partes = String(nome || "W").trim().split(/\s+/).filter(Boolean);
+  if (!partes.length) return "W";
+  return (partes[0][0] + (partes[1]?.[0] || "")).toUpperCase();
+}
+
+function idUnico() {
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+let temporizadorToast = null;
+function toast(texto) {
+  const caixa = $("toast");
+  caixa.textContent = texto;
+  caixa.hidden = false;
+  clearTimeout(temporizadorToast);
+  temporizadorToast = setTimeout(() => {
+    caixa.hidden = true;
+  }, 3200);
+}
+
+async function copiarTexto(texto, botao) {
+  try {
+    await navigator.clipboard.writeText(texto);
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = texto;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+  if (botao) {
+    const original = botao.textContent;
+    botao.textContent = "Copiado!";
+    setTimeout(() => {
+      botao.textContent = original;
+    }, 1400);
+  }
+}
+
+/* ========================= Tema ========================= */
+
+function aplicarTema(tema, persistir = true) {
+  document.documentElement.dataset.theme = tema;
+  if (persistir) localStorage.setItem("willian_tema", tema);
+
+  const uso = $("uso-tema");
+  if (uso) uso.setAttribute("href", tema === "dark" ? ICONE_TEMA_ESCURO : ICONE_TEMA_CLARO);
+
+  const select = $("select-tema");
+  if (select) select.value = tema;
+
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", tema === "dark" ? "#171717" : "#ffffff");
+}
+
+/* ========================= Markdown ========================= */
+
+function formatarInline(texto) {
+  let s = escaparHtml(texto);
+  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  s = s.replace(
     /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    (_m, texto, url) =>
-      guardarToken(
-        `<a href="${url}" target="_blank" rel="noopener noreferrer" class="md-link">${texto}</a>`
-      )
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
   );
-
-  // 3. Formata negrito, itálico e tachado
-  processado = processado
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/__([^_]+)__/g, "<strong>$1</strong>")
-    .replace(/\*([^*]+)\*/g, "<em>$1</em>")
-    .replace(/(^|[^a-zA-Z0-9])_([^_]+)_([^a-zA-Z0-9]|$)/g, "$1<em>$2</em>$3")
-    .replace(/~~([^~]+)~~/g, "<del>$1</del>");
-
-  // 4. Restaura tokens isolados
-  return processado.replace(/@@MD_INLINE_(\d+)@@/g, (_m, idx) => tokensInline[Number(idx)] || "");
-}
-
-function extrairAlinhamentosTabela(linhaSeparadora) {
-  return linhaSeparadora
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cel) => {
-      const c = cel.trim();
-      if (c.startsWith(":") && c.endsWith(":")) return "center";
-      if (c.endsWith(":")) return "right";
-      return "left";
-    });
-}
-
-function renderizarTabelaMarkdown(linhasTabela) {
-  const parseCelulas = (linha) =>
-    linha
-      .trim()
-      .replace(/^\|/, "")
-      .replace(/\|$/, "")
-      .split("|")
-      .map((c) => formatarInlineMarkdown(c.trim()));
-
-  const cabecalhos = parseCelulas(linhasTabela[0]);
-  const alinhamentos = extrairAlinhamentosTabela(linhasTabela[1] || "");
-  const corpo = linhasTabela.slice(2).map(parseCelulas);
-
-  const thead = `<thead><tr>${cabecalhos
-    .map((h, idx) => `<th style="text-align:${alinhamentos[idx] || "left"}">${h}</th>`)
-    .join("")}</tr></thead>`;
-
-  const tbody = `<tbody>${corpo
-    .map(
-      (row) =>
-        `<tr>${cabecalhos
-          .map(
-            (_, idx) =>
-              `<td style="text-align:${alinhamentos[idx] || "left"}">${row[idx] ?? ""}</td>`
-          )
-          .join("")}</tr>`
-    )
-    .join("")}</tbody>`;
-
-  return `<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`;
-}
-
-function formatarTextoResposta(textoBruto, emStreaming = false) {
-  const textoNormalizado = String(textoBruto || "").replace(/\r\n/g, "\n");
-
-  const tokensBloco = [];
-  const textoComPlaceholders = textoNormalizado.replace(
-    /```([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*?)(?:```|$)/g,
-    (matchCompleto, langRaw, conteudoRaw) => {
-      const fechado = matchCompleto.endsWith("```");
-      const lang = (langRaw || "").trim().toLowerCase();
-      const idx = tokensBloco.length;
-
-      if (lang === "chart" || lang === "googlechart" || lang === "google-charts") {
-        if (!fechado && emStreaming) {
-          tokensBloco.push(
-            `<div class="ai-google-chart-card"><div class="chart-loading-state">Gerando gráfico interativo Google Charts...</div></div>`
-          );
-        } else {
-          const encoded = encodeURIComponent(conteudoRaw.trim());
-          tokensBloco.push(
-            `<div class="ai-google-chart-card"><div class="ai-google-chart-slot" data-chart-json="${encoded}"></div></div>`
-          );
-        }
-      } else {
-        const tituloLang = lang ? escaparHtml(lang) : "código";
-        const codigoLimpo = conteudoRaw.replace(/\n$/, "");
-        tokensBloco.push(
-          `<pre class="md-code-block"><div class="md-code-header"><span>${tituloLang}</span><button type="button" class="md-copy-code-btn">Copiar</button></div><code>${escaparHtml(
-            codigoLimpo
-          )}</code></pre>`
-        );
-      }
-
-      return `\n@@MD_BLOCK_${idx}@@\n`;
-    }
+  s = s.replace(
+    /\[([^\]]+)\]\(#estudo-([a-z0-9-]+)\)/g,
+    '<button type="button" class="study-sugestao" data-estudo="$2">$1</button>'
   );
-
-  const escapado = escaparHtml(textoComPlaceholders);
-  const linhas = escapado.split("\n");
-  const blocos = [];
-  let listaAtual = null;
-  let listaTask = false;
-  let blockquoteBuffer = [];
-
-  const fecharLista = () => {
-    if (listaAtual) {
-      blocos.push(`</${listaAtual}>`);
-      listaAtual = null;
-      listaTask = false;
-    }
-  };
-
-  const fecharBlockquote = () => {
-    if (blockquoteBuffer.length > 0) {
-      blocos.push(
-        `<blockquote class="md-blockquote">${blockquoteBuffer
-          .map((l) => formatarInlineMarkdown(l))
-          .join("<br />")}</blockquote>`
-      );
-      blockquoteBuffer = [];
-    }
-  };
-
-  for (let i = 0; i < linhas.length; i++) {
-    const linhaBruta = linhas[i];
-    const linha = linhaBruta.trim();
-
-    if (!linha) {
-      fecharLista();
-      fecharBlockquote();
-      continue;
-    }
-
-    const matchToken = linha.match(/^@@MD_BLOCK_(\d+)@@$/);
-    if (matchToken) {
-      fecharLista();
-      fecharBlockquote();
-      blocos.push(tokensBloco[Number(matchToken[1])] || "");
-      continue;
-    }
-
-    if (linha.startsWith("&gt;")) {
-      fecharLista();
-      blockquoteBuffer.push(linha.replace(/^&gt;\s?/, ""));
-      continue;
-    } else {
-      fecharBlockquote();
-    }
-
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(linha)) {
-      fecharLista();
-      blocos.push('<hr class="md-hr" />');
-      continue;
-    }
-
-    if (
-      linha.includes("|") &&
-      i + 1 < linhas.length &&
-      /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(linhas[i + 1].trim())
-    ) {
-      fecharLista();
-      const linhasTabela = [linha, linhas[i + 1].trim()];
-      i += 2;
-      while (i < linhas.length && linhas[i].trim().includes("|")) {
-        linhasTabela.push(linhas[i].trim());
-        i++;
-      }
-      i--;
-      blocos.push(renderizarTabelaMarkdown(linhasTabela));
-      continue;
-    }
-
-    const matchHeading = linha.match(/^(#{1,6})\s+(.*)$/);
-    if (matchHeading) {
-      fecharLista();
-      const nivel = Math.min(6, matchHeading[1].length);
-      const tag = `h${nivel}`;
-      blocos.push(
-        `<${tag} class="md-h${nivel}">${formatarInlineMarkdown(matchHeading[2])}</${tag}>`
-      );
-      continue;
-    }
-
-    const matchTask = linha.match(/^[-*]\s+\[([ xX])\]\s+(.*)$/);
-    if (matchTask) {
-      if (listaAtual !== "ul" || !listaTask) {
-        fecharLista();
-        blocos.push('<ul class="md-list md-task-list">');
-        listaAtual = "ul";
-        listaTask = true;
-      }
-      const marcada = matchTask[1].toLowerCase() === "x";
-      blocos.push(
-        `<li class="msg-task-item"><span class="md-task-box ${
-          marcada ? "checked" : ""
-        }" aria-hidden="true">${marcada ? "✓" : ""}</span><span>${formatarInlineMarkdown(
-          matchTask[2]
-        )}</span></li>`
-      );
-      continue;
-    }
-
-    const matchBullet = linha.match(/^[-*•]\s+(.*)$/);
-    if (matchBullet) {
-      if (listaAtual !== "ul" || listaTask) {
-        fecharLista();
-        blocos.push('<ul class="md-list">');
-        listaAtual = "ul";
-        listaTask = false;
-      }
-      blocos.push(`<li>${formatarInlineMarkdown(matchBullet[1])}</li>`);
-      continue;
-    }
-
-    const matchNum = linha.match(/^\d+\.\s+(.*)$/);
-    if (matchNum) {
-      if (listaAtual !== "ol") {
-        fecharLista();
-        blocos.push('<ol class="md-list">');
-        listaAtual = "ol";
-        listaTask = false;
-      }
-      blocos.push(`<li>${formatarInlineMarkdown(matchNum[1])}</li>`);
-      continue;
-    }
-
-    fecharLista();
-    blocos.push(`<p>${formatarInlineMarkdown(linha)}</p>`);
-  }
-
-  fecharLista();
-  fecharBlockquote();
-  return blocos.join("") || `<p>${escaparHtml(textoBruto)}</p>`;
+  return s;
 }
 
-function vincularBotoesCopiaMarkdown(balao) {
-  if (!balao) return;
+function renderizarBlocoCodigo({ lang, code }) {
+  return `<div class="code-block"><div class="code-head"><span>${escaparHtml(lang || "código")}</span><button type="button" data-codigo="${encodeURIComponent(code)}">Copiar</button></div><pre><code>${escaparHtml(code)}</code></pre></div>`;
+}
 
-  balao.querySelectorAll(".md-copy-code-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const pre = btn.closest(".md-code-block");
-      const codeText = pre?.querySelector("code")?.textContent || "";
-      if (!codeText) return;
-      await navigator.clipboard.writeText(codeText).catch(() => {});
-      const original = btn.textContent;
-      btn.textContent = "Copiado!";
-      setTimeout(() => {
-        btn.textContent = original;
-      }, 1500);
-    });
+function renderizarMarkdown(texto) {
+  const codigos = [];
+  const preparado = String(texto ?? "").replace(/```([\w+#.\-]*)[ \t]*\r?\n([\s\S]*?)```/g, (_, lang, code) => {
+    codigos.push({ lang: lang || "", code: code.replace(/\r?\n$/, "") });
+    return `\n%%CODIGO_${codigos.length - 1}%%\n`;
   });
-}
 
-async function renderizarBalaoModelo(balao, textoMarkdown, meta = {}, emStreaming = false) {
-  if (!balao) return;
-  balao.dataset.rawMarkdown = textoMarkdown || "";
+  const linhas = preparado.split(/\r?\n/);
+  const html = [];
+  let lista = null;
+  let paragrafo = [];
 
-  let corpoMd = balao.querySelector(".msg-markdown-body");
-  let rawPre = balao.querySelector(".msg-raw-markdown");
-  let footer = balao.querySelector(".msg-meta-footer");
+  const fecharParagrafo = () => {
+    if (paragrafo.length) {
+      html.push(`<p>${paragrafo.join("<br>")}</p>`);
+      paragrafo = [];
+    }
+  };
+  const fecharLista = () => {
+    if (lista) {
+      html.push(`</${lista}>`);
+      lista = null;
+    }
+  };
 
-  if (!corpoMd) {
-    balao.innerHTML = `
-      <div class="msg-markdown-body"></div>
-      <pre class="msg-raw-markdown" hidden></pre>
-      <div class="msg-meta-footer" hidden>
-        <span class="msg-model-tag"></span>
-        <div class="msg-meta-actions">
-          <button type="button" class="msg-action-btn" data-action="toggle-raw">Ver MD</button>
-          <button type="button" class="msg-action-btn" data-action="copy-md">Copiar Markdown</button>
-        </div>
-      </div>
-    `;
-    corpoMd = balao.querySelector(".msg-markdown-body");
-    rawPre = balao.querySelector(".msg-raw-markdown");
-    footer = balao.querySelector(".msg-meta-footer");
+  for (let indiceLinha = 0; indiceLinha < linhas.length; indiceLinha++) {
+    const linha = linhas[indiceLinha].trim();
+    const bloco = linha.match(/^%%CODIGO_(\d+)%%$/);
+    if (bloco) {
+      fecharParagrafo();
+      fecharLista();
+      html.push(renderizarBlocoCodigo(codigos[Number(bloco[1])]));
+      continue;
+    }
+    if (!linha) {
+      fecharParagrafo();
+      fecharLista();
+      continue;
+    }
 
-    const btnCopyMd = footer.querySelector('[data-action="copy-md"]');
-    const btnToggleRaw = footer.querySelector('[data-action="toggle-raw"]');
-
-    btnCopyMd?.addEventListener("click", async () => {
-      const md = balao.dataset.rawMarkdown || "";
-      await navigator.clipboard.writeText(md).catch(() => {});
-      btnCopyMd.textContent = "Copiado!";
-      setTimeout(() => {
-        btnCopyMd.textContent = "Copiar Markdown";
-      }, 1600);
-    });
-
-    btnToggleRaw?.addEventListener("click", () => {
-      const exibindoRaw = !rawPre.hidden;
-      rawPre.hidden = exibindoRaw;
-      corpoMd.hidden = !exibindoRaw;
-      btnToggleRaw.textContent = exibindoRaw ? "Ver MD" : "Ver Formatado";
-    });
+    if (linha.includes("|")) {
+      const separador = (linhas[indiceLinha + 1] || "").trim();
+      if (separador.includes("-") && /^\|?[\s:|-]+\|[\s:|-]*$/.test(separador)) {
+        fecharParagrafo();
+        fecharLista();
+        const dividirCelulas = (textoLinha) =>
+          textoLinha
+            .trim()
+            .replace(/^\|/, "")
+            .replace(/\|$/, "")
+            .split("|")
+            .map((celula) => celula.trim());
+        const cabecalho = dividirCelulas(linha);
+        const corpo = [];
+        let cursor = indiceLinha + 2;
+        while (cursor < linhas.length && linhas[cursor].trim() && linhas[cursor].trim().includes("|")) {
+          corpo.push(dividirCelulas(linhas[cursor]));
+          cursor += 1;
+        }
+        html.push(
+          `<table><thead><tr>${cabecalho
+            .map((celula) => `<th>${formatarInline(celula)}</th>`)
+            .join("")}</tr></thead><tbody>${corpo
+            .map((linhaTabela) => `<tr>${linhaTabela.map((celula) => `<td>${formatarInline(celula)}</td>`).join("")}</tr>`)
+            .join("")}</tbody></table>`
+        );
+        indiceLinha = cursor - 1;
+        continue;
+      }
+    }
+    const titulo = linha.match(/^(#{1,3})\s+(.*)$/);
+    if (titulo) {
+      fecharParagrafo();
+      fecharLista();
+      const nivel = titulo[1].length;
+      html.push(`<h${nivel}>${formatarInline(titulo[2])}</h${nivel}>`);
+      continue;
+    }
+    const itemUl = linha.match(/^[-*•]\s+(.*)$/);
+    if (itemUl) {
+      fecharParagrafo();
+      if (lista !== "ul") {
+        fecharLista();
+        html.push("<ul>");
+        lista = "ul";
+      }
+      html.push(`<li>${formatarInline(itemUl[1])}</li>`);
+      continue;
+    }
+    const itemOl = linha.match(/^\d+[.)]\s+(.*)$/);
+    if (itemOl) {
+      fecharParagrafo();
+      if (lista !== "ol") {
+        fecharLista();
+        html.push("<ol>");
+        lista = "ol";
+      }
+      html.push(`<li>${formatarInline(itemOl[1])}</li>`);
+      continue;
+    }
+    const citacao = linha.match(/^>\s?(.*)$/);
+    if (citacao) {
+      fecharParagrafo();
+      fecharLista();
+      html.push(`<blockquote>${formatarInline(citacao[1])}</blockquote>`);
+      continue;
+    }
+    if (/^-{3,}$/.test(linha)) {
+      fecharParagrafo();
+      fecharLista();
+      html.push("<hr>");
+      continue;
+    }
+    fecharLista();
+    paragrafo.push(formatarInline(linha));
   }
 
-  corpoMd.innerHTML = formatarTextoResposta(textoMarkdown, emStreaming);
-  rawPre.textContent = textoMarkdown;
-
-  if (!emStreaming) {
-    vincularBotoesCopiaMarkdown(balao);
-    await hidratarGraficosNoContainer(balao);
-    const rotuloModelo = meta.modelo || obterRotuloModeloAtivo();
-    const rotuloProvedor = meta.provedor || "Markdown";
-    const tagEl = footer.querySelector(".msg-model-tag");
-    if (tagEl) tagEl.textContent = `${rotuloModelo} • ${rotuloProvedor}`;
-    footer.hidden = false;
-  }
+  fecharParagrafo();
+  fecharLista();
+  return html.join("");
 }
 
-// =========================================================================
-// DIAGNÓSTICO DO SERVIDOR E CATÁLOGO DINÂMICO DE MODELOS
-// =========================================================================
-async function sincronizarStatusServidor() {
-  document.title = BRAND_NAME;
-  if (brandTitleText) brandTitleText.textContent = BRAND_NAME;
+/* ========================= Conversas ========================= */
 
+function chaveConversas() {
+  return `willian_conversas_${estado.usuario?.uid || "local"}`;
+}
+
+function carregarConversas() {
   try {
-    const resp = await fetch("/api/status");
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const dados = await resp.json();
-    statusServidor = dados.integracoesEnv || statusServidor;
+    const bruto = JSON.parse(localStorage.getItem(chaveConversas()) || "[]");
+    estado.conversas = Array.isArray(bruto) ? bruto : [];
   } catch {
-    // Mantém flags padrão em caso de indisponibilidade transitória
+    estado.conversas = [];
   }
-
-  const provedoresAtivos = [];
-  if (statusServidor.geminiConfigurado) provedoresAtivos.push("Gemini");
-  if (statusServidor.unoRouterConfigurado) provedoresAtivos.push("UnoRouter");
-
-  if (userStatusBadge && usuarioAtual) {
-    userStatusBadge.textContent =
-      provedoresAtivos.length > 0 ? provedoresAtivos.join(" + ") : "Conectado";
-  }
-
-  if (heroProvidersSummary) {
-    heroProvidersSummary.textContent =
-      provedoresAtivos.length > 0
-        ? `Ativo: ${provedoresAtivos.join(" + ")} • ESPN • Open-Meteo • Markdown`
-        : "Workspace Dinâmico • Markdown";
-  }
-
-  if (settingsFirebaseBadge) {
-    settingsFirebaseBadge.textContent = statusServidor.firebaseConfigurado
-      ? "Conectado"
-      : "Configurar .env";
-  }
-
-  renderizarStatusIntegracoesConfig();
 }
 
-function renderizarStatusIntegracoesConfig() {
-  if (!settingsIntegrationStatus) return;
-  const itens = [
-    { nome: "Firebase Auth & DB", ok: Boolean(statusServidor.firebaseConfigurado) },
-    { nome: "Google Gemini / Vertex", ok: Boolean(statusServidor.geminiConfigurado) },
-    { nome: "UnoRouter (:free)", ok: Boolean(statusServidor.unoRouterConfigurado) },
-    { nome: "Blindagem .env", ok: Boolean(statusServidor.envProtegido !== false) }
-  ];
-  settingsIntegrationStatus.innerHTML = itens
+function salvarConversas() {
+  try {
+    const enxutas = estado.conversas.slice(0, 50).map((c) => ({
+      ...c,
+      mensagens: c.mensagens.map(({ streaming, pendente, anexos, ...m }) => ({
+        ...m,
+        anexos: (anexos || []).map(({ dataUrl, conteudo, ...resto }) => resto)
+      }))
+    }));
+    localStorage.setItem(chaveConversas(), JSON.stringify(enxutas));
+  } catch {
+    /* armazenamento cheio: ignora */
+  }
+}
+
+function conversaAtual() {
+  return estado.conversas.find((c) => c.id === estado.conversaAtualId) || null;
+}
+
+function criarConversa(modo) {
+  const conversa = {
+    id: idUnico(),
+    titulo: "Nova conversa",
+    modo,
+    atualizadoEm: Date.now(),
+    mensagens: []
+  };
+  estado.conversas.unshift(conversa);
+  estado.conversaAtualId = conversa.id;
+  salvarConversas();
+  return conversa;
+}
+
+function renderHistorico(filtro = "") {
+  const lista = $("lista-conversas");
+  const vazio = $("historico-vazio");
+  const termo = filtro.trim().toLowerCase();
+  const ordenadas = [...estado.conversas].sort((a, b) => b.atualizadoEm - a.atualizadoEm);
+  const filtradas = termo
+    ? ordenadas.filter((c) => String(c.titulo || "").toLowerCase().includes(termo))
+    : ordenadas;
+
+  vazio.hidden = filtradas.length > 0;
+  vazio.textContent = termo ? "Nenhuma conversa encontrada." : "Nenhuma conversa salva ainda.";
+
+  lista.innerHTML = filtradas
     .map(
-      (item) => `
-      <div class="integration-chip">
-        <span>${escaparHtml(item.nome)}</span>
-        <span class="${item.ok ? "status-ok" : "status-warn"}">${item.ok ? "OK" : "Pendente"}</span>
-      </div>
-    `
+      (c) => `<li class="history-item ${c.id === estado.conversaAtualId ? "ativa" : ""}" data-id="${c.id}">
+        <button type="button" class="hist-open" data-abrir="${c.id}">
+          <svg class="ico"><use href="#i-chat" /></svg>
+          <span>${escaparHtml(c.titulo || "Nova conversa")}</span>
+        </button>
+        <button type="button" class="hist-del" data-apagar="${c.id}" title="Apagar conversa" aria-label="Apagar conversa">
+          <svg class="ico"><use href="#i-lixeira" /></svg>
+        </button>
+      </li>`
     )
     .join("");
 }
 
-async function carregarCatalogoDinamicoModelos(silencioso = false) {
-  const spinnerEl = document.getElementById("model-loading-spinner");
-
-  if (!silencioso && btnRefreshModels) {
-    btnRefreshModels.classList.add("spinning");
-  }
-  if (!silencioso && spinnerEl) {
-    spinnerEl.hidden = false;
-  }
-
-  try {
-    const resp = await fetch("/api/models");
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const dados = await resp.json();
-    if (Array.isArray(dados?.models) && dados.models.length > 0) {
-      catalogoModelos = dados.models;
-    }
-    if (dados?.providers) {
-      statusServidor.geminiConfigurado = Boolean(dados.providers.gemini);
-      statusServidor.unoRouterConfigurado = Boolean(dados.providers.unoRouter);
-      statusServidor.firebaseConfigurado = Boolean(dados.providers.firebase);
-    }
-  } catch {
-    // Mantém catálogo base local em caso de falha de rede
-  } finally {
-    if (btnRefreshModels) {
-      btnRefreshModels.classList.remove("spinning");
-    }
-    if (spinnerEl) {
-      spinnerEl.hidden = true;
-    }
-  }
-
-  inicializarSeletorModelos();
+function abrirConversa(id) {
+  const conversa = estado.conversas.find((c) => c.id === id);
+  if (!conversa) return;
+  if (estado.gerando) pararGeracao();
+  estado.conversaAtualId = id;
+  estado.view = conversa.modo === "sports" || conversa.modo === "agro" ? conversa.modo : "chat";
+  atualizarNav();
+  renderFeed(true);
+  atualizarVisibilidade();
+  renderHistorico($("input-busca").value);
+  fecharSidebarMobile();
 }
 
-function obterModeloPorId(id) {
-  return catalogoModelos.find((m) => m.id === id) || null;
+function apagarConversa(id) {
+  const conversa = estado.conversas.find((c) => c.id === id);
+  if (!conversa) return;
+  if (!window.confirm(`Apagar a conversa "${conversa.titulo}"?`)) return;
+  estado.conversas = estado.conversas.filter((c) => c.id !== id);
+  if (estado.conversaAtualId === id) {
+    estado.conversaAtualId = null;
+    $("feed-inner").innerHTML = "";
+  }
+  salvarConversas();
+  renderHistorico($("input-busca").value);
+  atualizarVisibilidade();
 }
 
-function obterRotuloModeloAtivo() {
-  const atual = obterModeloPorId(modelSelector?.value);
-  return atual?.nome || modelTriggerName?.textContent || "4 Hydrogen";
+function novaConversa() {
+  if (estado.gerando) pararGeracao();
+  estado.conversaAtualId = null;
+  $("feed-inner").innerHTML = "";
+  renderHistorico($("input-busca").value);
+  atualizarVisibilidade();
+  $("input-prompt").value = "";
+  ajustarAlturaInput();
+  atualizarBotaoEnviar();
+  $("input-prompt").focus();
 }
 
-function renderizarListaModelosPopover() {
-  if (!modelPrimaryOptions || !dynamicModelsList) return;
-
-  const termo = buscaModelosTermo.trim().toLowerCase();
-  const filtrados = catalogoModelos.filter((m) => {
-    const matchProvider =
-      filtroProvedorModelos === "all" || m.provedor === filtroProvedorModelos;
-    const matchTermo =
-      !termo ||
-      m.nome.toLowerCase().includes(termo) ||
-      m.id.toLowerCase().includes(termo) ||
-      (m.descricao || "").toLowerCase().includes(termo) ||
-      (m.subProvedor || "").toLowerCase().includes(termo);
-    return matchProvider && matchTermo;
-  });
-
-  if (modelCountPill) {
-    modelCountPill.textContent = `${filtrados.length}/${catalogoModelos.length}`;
-  }
-
-  const principais = filtrados.filter((m) => m.provedor === "auto" || m.provedor === "gemini");
-  const unorouter = filtrados.filter((m) => m.provedor === "unorouter");
-
-  // Mapeia ícone/abreviatura por provedor para visual moderno
-  const iconePorProvedor = {
-    auto: { label: "⚡", css: "icon-auto" },
-    gemini: { label: "G", css: "icon-gemini" },
-    unorouter: { label: "U", css: "icon-unorouter" }
-  };
-
-  // Mapeia classe de badge por texto para visual colorido
-  const badgeCssMap = {
-    "Pro": "pro",
-    "Rápido": "rapid",
-    ":free": "free",
-    "free": "free",
-    "Free": "free",
-    "Lite": "rapid",
-    "1M": "pro",
-    "Auto": "pro"
-  };
-
-  const criarBotaoModelo = (m) => {
-    const icone = iconePorProvedor[m.provedor] || { label: "?", css: "" };
-    const badgeClass = m.gratuito ? "free" : (badgeCssMap[m.badge] || "");
-    return `
-    <button
-      type="button"
-      class="model-option-item"
-      data-model-value="${escaparHtml(m.id)}"
-      data-model-label="${escaparHtml(m.nome)}"
-      data-model-provider="${escaparHtml(m.provedor)}"
-      role="option"
-      aria-selected="false"
-    >
-      <span class="model-item-provider-icon ${icone.css}" aria-hidden="true">${icone.label}</span>
-      <div class="model-option-text">
-        <div class="model-option-top-line">
-          <strong>${escaparHtml(m.nome)}</strong>
-          <span class="model-tag-group">
-            ${m.contexto ? `<span class="model-mini-badge">${escaparHtml(m.contexto)}</span>` : ""}
-            ${m.badge ? `<span class="model-mini-badge ${badgeClass}">${escaparHtml(m.badge)}</span>` : ""}
-          </span>
-        </div>
-        <span>${escaparHtml(m.descricao || m.subProvedor || m.id)}</span>
-      </div>
-    </button>
-  `;
-  };
-
-  modelPrimaryOptions.innerHTML =
-    principais.length > 0
-      ? `<div class="model-dynamic-header">Inteligente &amp; Google Gemini</div>${principais
-          .map(criarBotaoModelo)
-          .join("")}`
-      : "";
-
-  dynamicModelsList.innerHTML =
-    unorouter.length > 0
-      ? `<div class="model-dynamic-header">UnoRouter (:free)</div>${unorouter
-          .map(criarBotaoModelo)
-          .join("")}`
-      : "";
-
-  if (principais.length === 0 && unorouter.length === 0) {
-    modelPrimaryOptions.innerHTML = `
-      <div class="model-option-item" style="opacity:0.65;cursor:default;">
-        <span class="model-item-provider-icon" aria-hidden="true">?</span>
-        <div class="model-option-text">
-          <strong>Nenhum modelo encontrado</strong>
-          <span>Ajuste a busca ou filtro de provedor.</span>
-        </div>
-      </div>
-    `;
-  }
-
-  modelDropdownMenu
-    ?.querySelectorAll(".model-option-item[data-model-value]")
-    .forEach((item) => {
-      item.addEventListener("click", (e) => {
-        e.stopPropagation();
-        selecionarModelo(item.dataset.modelValue, item.dataset.modelLabel, true);
-        fecharPopoversBarra();
-      });
-    });
-
-  destacarModeloSelecionadoNaLista(modelSelector?.value);
-}
-
-function inicializarSeletorModelos() {
-  if (!modelSelector) return;
-
-  const autoOpt = catalogoModelos.filter((m) => m.provedor === "auto");
-  const geminiOpts = catalogoModelos.filter((m) => m.provedor === "gemini");
-  const unoOpts = catalogoModelos.filter((m) => m.provedor === "unorouter");
-
-  const grupos = [];
-  if (autoOpt.length) {
-    grupos.push(
-      `<optgroup label="Inteligente">${autoOpt
-        .map((m) => `<option value="${escaparHtml(m.id)}">${escaparHtml(m.nome)}</option>`)
-        .join("")}</optgroup>`
-    );
-  }
-  if (geminiOpts.length) {
-    grupos.push(
-      `<optgroup label="Google Gemini">${geminiOpts
-        .map((m) => `<option value="${escaparHtml(m.id)}">${escaparHtml(m.nome)}</option>`)
-        .join("")}</optgroup>`
-    );
-  }
-  if (unoOpts.length) {
-    grupos.push(
-      `<optgroup label="UnoRouter (:free)">${unoOpts
-        .map(
-          (m) =>
-            `<option value="${escaparHtml(m.id)}">${escaparHtml(m.nome)} (${escaparHtml(
-              m.contexto
-            )})</option>`
-        )
-        .join("")}</optgroup>`
-    );
-  }
-
-  const htmlSelect = grupos.join("");
-  modelSelector.innerHTML = htmlSelect;
-  if (settingsDefaultModel) settingsDefaultModel.innerHTML = htmlSelect;
-  if (settingsModelsCountBadge) {
-    settingsModelsCountBadge.textContent = `${catalogoModelos.length} modelos`;
-  }
-
-  const modeloSalvo = configAtual.defaultModel;
-  const modeloValido =
-    catalogoModelos.find((m) => m.id === modeloSalvo)?.id ||
-    (modeloSalvo === "Hydrogen" ? "4-hydrogen" : null) ||
-    catalogoModelos.find((m) => m.id === "4-hydrogen")?.id ||
-    catalogoModelos[0]?.id ||
-    "4-hydrogen";
-
-  const objAlvo = obterModeloPorId(modeloValido);
-  renderizarListaModelosPopover();
-  selecionarModelo(modeloValido, objAlvo?.nome || "4 Hydrogen", false);
-}
-
-function destacarModeloSelecionadoNaLista(valor) {
-  modelDropdownMenu?.querySelectorAll(".model-option-item").forEach((btn) => {
-    const ativo = btn.dataset.modelValue === valor;
-    btn.classList.toggle("selected", ativo);
-    btn.setAttribute("aria-selected", ativo ? "true" : "false");
-    // A marca de check fica no ícone do provedor (não há mais .model-check)
-  });
-}
-
-function selecionarModelo(valor, rotulo, persistir = true) {
-  if (!modelSelector) return;
-  const obj = obterModeloPorId(valor);
-  const nomeFinal = rotulo || obj?.nome || valor;
-  const provedor = obj?.provedor || (valor.endsWith(":free") ? "unorouter" : "gemini");
-  const nivelAtual = configAtual.reasoningLevel || "Alto";
-
-  modelSelector.value = valor;
-  if (modelTriggerName) modelTriggerName.textContent = nomeFinal;
-  if (settingsDefaultModel) settingsDefaultModel.value = valor;
-  if (topbarActiveModelBadge) {
-    topbarActiveModelBadge.textContent = `${nomeFinal} (${nivelAtual})`;
-  }
-  if (modelTriggerDot) {
-    modelTriggerDot.className = `model-provider-dot provider-${provedor}`;
-  }
-
-  // Atualiza card de preview do modelo ativo dentro do popover
-  const previewDot = document.getElementById("model-active-dot-preview");
-  const previewName = document.getElementById("model-active-name-preview");
-  const previewLevel = document.getElementById("model-active-level-preview");
-  if (previewDot) {
-    previewDot.className = `model-active-dot model-provider-dot provider-${provedor}`;
-  }
-  if (previewName) previewName.textContent = nomeFinal;
-  if (previewLevel) previewLevel.textContent = nivelAtual;
-
-  destacarModeloSelecionadoNaLista(valor);
-
-  if (persistir) {
-    configAtual.defaultModel = valor;
-    salvarConfiguracoes();
-  }
-}
-
-function atualizarNivelRaciocinio(nivel, persistir = true) {
-  configAtual.reasoningLevel = nivel;
-  if (modelTriggerLevel) modelTriggerLevel.textContent = nivel;
-  if (reasoningBadgeLabel) reasoningBadgeLabel.textContent = nivel;
-  if (topbarActiveModelBadge) {
-    topbarActiveModelBadge.textContent = `${obterRotuloModeloAtivo()} (${nivel})`;
-  }
-
-  // Sincroniza badge de nível no preview do popover
-  const previewLevel = document.getElementById("model-active-level-preview");
-  if (previewLevel) previewLevel.textContent = nivel;
-
-  document.querySelectorAll(".reasoning-choice").forEach((btn) => {
-    const ativo = btn.dataset.reasoning === nivel;
-    btn.classList.toggle("active", ativo);
-    btn.textContent = ativo ? `${nivel} ✓` : btn.dataset.reasoning;
-  });
-
-  if (persistir) salvarConfiguracoes();
-}
-
-function posicionarPopoverInteligente(popover) {
-  if (!popover || !promptWrapper) return;
-  const rect = promptWrapper.getBoundingClientRect();
-  const espacoAcima = rect.top;
-  const espacoAbaixo = window.innerHeight - rect.bottom;
-  const abrirParaBaixo = espacoAbaixo > espacoAcima && espacoAcima < 320;
-  popover.classList.toggle("open-down", abrirParaBaixo);
-}
-
-// =========================================================================
-// NAVEGAÇÃO ENTRE TELAS
-// =========================================================================
-const ROTULOS_MODO_TOPBAR = {
-  chat: "Chat Principal",
-  scheduled: "Programado • Rotinas",
-  studies: "Estudantes • Notebooks",
-  sports: "VarzIA • Esportes ao Vivo",
-  agro: "Agro Inteligente",
-  settings: "Configurações"
-};
-
-function navegarParaTela(destino) {
-  telaAtual = destino;
-
-  if (viewChat) viewChat.hidden = destino !== "chat";
-  if (viewScheduled) viewScheduled.hidden = destino !== "scheduled";
-  if (viewStudies) viewStudies.hidden = destino !== "studies";
-  if (viewSports) viewSports.hidden = destino !== "sports";
-  if (viewAgro) viewAgro.hidden = destino !== "agro";
-  if (viewSettings) viewSettings.hidden = destino !== "settings";
-  if (promptDock) promptDock.hidden = destino === "settings";
-
-  if (topbarModeLabel) {
-    topbarModeLabel.textContent = ROTULOS_MODO_TOPBAR[destino] || "Workspace";
-  }
-
-  if (promptInput) {
-    const placeholder =
-      destino === "sports"
-        ? "Peça ao VarzIA (ex: tabela atualizada, escalação ou gráfico em Markdown)"
-        : destino === "agro"
-        ? "Peça ao Agro (ex: janela de pulverização, chuvas mm ou saldo diesel)"
-        : destino === "scheduled"
-        ? "Peça ao Planejador (ex: priorizar tarefas e gerar cronograma em Markdown)"
-        : "Peça ao W3Labs WillIAn (respostas em Markdown e gráficos)";
-    promptInput.placeholder = placeholder;
-    promptInput.setAttribute("aria-label", placeholder);
-  }
-
-  document.querySelectorAll("[data-view-target]").forEach((el) => {
-    const ativo = el.dataset.viewTarget === destino;
-    el.classList.toggle("active", ativo);
-    if (el.getAttribute("role") === "tab") {
-      el.setAttribute("aria-selected", String(ativo));
-    }
-  });
-
-  if (destino === "sports" && !estadoVarzIA.ultimaSincronizacao && !estadoVarzIA.carregando) {
-    carregarDadosVarzIA();
-  }
-  if (destino === "agro" && estadoAgro.pluviometriaAtual) {
-    renderizarMiniGraficoPluviometriaAgro(estadoAgro.pluviometriaAtual);
-  }
-
-  atualizarModoTelaInicial();
-  fecharPopoversBarra();
-  fecharMenuMobile();
-}
-
-document.querySelectorAll("[data-view-target]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const alvo = btn.dataset.viewTarget;
-    if (alvo === "chat" && btn.id === "btn-new-chat") {
-      if (telaAtual === "sports") {
-        iniciarNovaConversaVarzIA();
-      } else if (telaAtual === "agro") {
-        iniciarNovaConversaAgro();
-      } else {
-        iniciarNovaConversa();
-      }
-    } else {
-      navegarParaTela(alvo);
-    }
-  });
-});
-
-document.querySelectorAll("[data-quick-action]").forEach((card) => {
-  card.addEventListener("click", () => {
-    const acao = card.dataset.quickAction;
-    if (acao === "chat") {
-      const prompt = card.dataset.quickPrompt || "";
-      promptInput.value = prompt;
-      atualizarEstadoBotaoEnviar();
-      promptInput.focus();
-    } else {
-      navegarParaTela(acao);
-    }
-  });
-});
-
-btnCloseSettings?.addEventListener("click", () => navegarParaTela("chat"));
-
-// =========================================================================
-// TEMA DE 4 CORES (VERDE, AMARELO, AZUL, VERMELHO) + CONFIGURAÇÕES
-// =========================================================================
-document.querySelectorAll("[data-theme-bg]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    selecionarCorDeFundoTema(btn.dataset.themeBg, false);
-  });
-});
-
-document.querySelectorAll(".settings-tab-pill").forEach((tab) => {
-  tab.addEventListener("click", () => {
-    const filtro = tab.dataset.settingsFilter;
-
-    document.querySelectorAll(".settings-tab-pill").forEach((el) => {
-      const ativo = el === tab;
-      el.classList.toggle("active", ativo);
-      el.setAttribute("aria-selected", String(ativo));
-    });
-
-    document.querySelectorAll(".settings-card[data-settings-section]").forEach((card) => {
-      const visivel = filtro === "all" || card.dataset.settingsSection === filtro;
-      card.hidden = !visivel;
-    });
-  });
-});
-
-// =========================================================================
-// EVENTOS DO SELETOR DE MODELOS E POPOVERS DA BARRA
-// =========================================================================
-btnToggleHistory?.addEventListener("click", () => {
-  const expandido = btnToggleHistory.getAttribute("aria-expanded") === "true";
-  btnToggleHistory.setAttribute("aria-expanded", String(!expandido));
-  historyList.hidden = expandido;
-  historyChevron.classList.toggle("rotated", !expandido);
-});
-
-btnSearchChats?.addEventListener("click", () => {
-  const oculto = sidebarSearchBox.hidden;
-  sidebarSearchBox.hidden = !oculto;
-  btnSearchChats.classList.toggle("active", oculto);
-  if (oculto) {
-    sidebarSearchInput.focus();
-  } else {
-    sidebarSearchInput.value = "";
-    filtrarItensHistorico("");
-  }
-});
-
-sidebarSearchInput?.addEventListener("input", (e) => {
-  filtrarItensHistorico(e.target.value);
-});
-
-function filtrarItensHistorico(termo) {
-  const busca = termo.trim().toLowerCase();
-  historyList.querySelectorAll("li").forEach((li) => {
-    const texto = li.textContent.toLowerCase();
-    li.hidden = busca.length > 0 && !texto.includes(busca);
-  });
-}
-
-btnModelSelector?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const abrir = modelDropdownMenu.hidden;
-  fecharPopoversBarra();
-  if (abrir) {
-    posicionarPopoverInteligente(modelDropdownMenu);
-    modelDropdownMenu.hidden = false;
-    btnModelSelector.setAttribute("aria-expanded", "true");
-    modelSearchInput?.focus();
-  }
-});
-
-modelDropdownMenu?.addEventListener("click", (e) => {
-  e.stopPropagation();
-});
-
-modelSearchInput?.addEventListener("input", (e) => {
-  buscaModelosTermo = e.target.value || "";
-  renderizarListaModelosPopover();
-});
-
-document.querySelectorAll("[data-provider-filter]").forEach((tab) => {
-  tab.addEventListener("click", (e) => {
-    e.stopPropagation();
-    filtroProvedorModelos = tab.dataset.providerFilter || "all";
-    document.querySelectorAll("[data-provider-filter]").forEach((el) => {
-      el.classList.toggle("active", el === tab);
-    });
-    renderizarListaModelosPopover();
-  });
-});
-
-btnRefreshModels?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  carregarCatalogoDinamicoModelos(false);
-});
-
-btnReasoningToggle?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const abrir = reasoningSublist.hidden;
-  reasoningSublist.hidden = !abrir;
-  btnReasoningToggle.setAttribute("aria-expanded", String(abrir));
-});
-
-document.querySelectorAll(".reasoning-choice").forEach((btn) => {
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    atualizarNivelRaciocinio(btn.dataset.reasoning, true);
-  });
-});
-
-btnAttach?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const abrir = attachDropdown.hidden;
-  fecharPopoversBarra();
-  if (abrir) {
-    posicionarPopoverInteligente(attachDropdown);
-    attachDropdown.hidden = false;
-    btnAttach.setAttribute("aria-expanded", "true");
-  }
-});
-
-actionDemoGoogleChart?.addEventListener("click", async () => {
-  fecharPopoversBarra();
-  navegarParaTela("chat");
-  if (heroWelcome) heroWelcome.hidden = true;
-  if (defaultChartWrapper) defaultChartWrapper.hidden = false;
-  atualizarModoTelaInicial();
-  await garantirGoogleChartsCarregado();
-  drawChart();
-});
-
-btnCloseDefaultChart?.addEventListener("click", () => {
-  if (defaultChartWrapper) defaultChartWrapper.hidden = true;
-  if (historicoMensagens.length === 0 && heroWelcome) {
-    heroWelcome.hidden = false;
-  }
-  atualizarModoTelaInicial();
-});
-
-actionUploadFile?.addEventListener("click", () => {
-  fecharPopoversBarra();
-  const seletorArquivo = document.createElement("input");
-  seletorArquivo.type = "file";
-  seletorArquivo.accept = ".txt,.md,.json,.csv,.js,.ts,.py,.html,.css";
-  seletorArquivo.onchange = async (e) => {
-    const arquivo = e.target.files?.[0];
-    if (!arquivo) return;
-    const conteudo = await arquivo.text();
-    navegarParaTela("chat");
-    promptInput.value = `Analise em Markdown o arquivo "${arquivo.name}":\n\n\`\`\`\n${conteudo.slice(
-      0,
-      6000
-    )}\n\`\`\``;
-    atualizarEstadoBotaoEnviar();
-    promptInput.focus();
-  };
-  seletorArquivo.click();
-});
-
-attachDropdown?.querySelectorAll("[data-tool-prefix]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    fecharPopoversBarra();
-    navegarParaTela("chat");
-    promptInput.value = btn.dataset.toolPrefix;
-    atualizarEstadoBotaoEnviar();
-    promptInput.focus();
-  });
-});
-
-actionOpenScheduledFromTools?.addEventListener("click", () => {
-  fecharPopoversBarra();
-  navegarParaTela("scheduled");
-});
-actionOpenStudiesFromTools?.addEventListener("click", () => {
-  fecharPopoversBarra();
-  navegarParaTela("studies");
-});
-actionOpenSportsFromTools?.addEventListener("click", () => {
-  fecharPopoversBarra();
-  navegarParaTela("sports");
-});
-actionOpenAgroFromTools?.addEventListener("click", () => {
-  fecharPopoversBarra();
-  navegarParaTela("agro");
-});
-
-function fecharPopoversBarra() {
-  if (attachDropdown) attachDropdown.hidden = true;
-  if (btnAttach) btnAttach.setAttribute("aria-expanded", "false");
-  if (modelDropdownMenu) modelDropdownMenu.hidden = true;
-  if (btnModelSelector) btnModelSelector.setAttribute("aria-expanded", "false");
-}
-
-document.addEventListener("click", (e) => {
-  if (!e.target.closest(".prompt-wrapper")) {
-    fecharPopoversBarra();
-  }
-});
-
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    fecharPopoversBarra();
-    fecharMenuMobile();
-    fecharModalAgro();
-    if (newNotebookPanel && !newNotebookPanel.hidden) {
-      newNotebookPanel.hidden = true;
-    }
-  }
-});
-
-// =========================================================================
-// DITADO POR VOZ LOCAL (WEB SPEECH API)
-// =========================================================================
-function pararDitadoVoz() {
-  ditandoVoz = false;
-  btnVoiceInput?.classList.remove("recording");
-  if (reconhecimentoVozAtivo) {
-    try {
-      reconhecimentoVozAtivo.stop();
-    } catch {}
-    reconhecimentoVozAtivo = null;
-  }
-}
-
-btnVoiceInput?.addEventListener("click", () => {
-  if (ditandoVoz) {
-    pararDitadoVoz();
-    return;
-  }
-
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRecognition) {
-    alert("Seu navegador não suporta reconhecimento de voz nativo.");
-    return;
-  }
-
-  const recognition = new SpeechRecognition();
-  recognition.lang = configAtual.voiceLang || "pt-BR";
-  recognition.continuous = false;
-  recognition.interimResults = true;
-
-  const textoBase = promptInput.value.trim();
-
-  recognition.onstart = () => {
-    ditandoVoz = true;
-    btnVoiceInput.classList.add("recording");
-  };
-
-  recognition.onresult = (event) => {
-    let falado = "";
-    let finalizou = false;
-
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      falado += event.results[i][0].transcript;
-      if (event.results[i].isFinal) finalizou = true;
-    }
-
-    promptInput.value = textoBase ? `${textoBase} ${falado.trim()}` : falado.trim();
-    atualizarEstadoBotaoEnviar();
-
-    if (finalizou && configAtual.voiceAutoSend && promptInput.value.trim()) {
-      pararDitadoVoz();
-      promptForm.requestSubmit();
-    }
-  };
-
-  recognition.onerror = () => pararDitadoVoz();
-  recognition.onend = () => pararDitadoVoz();
-
-  reconhecimentoVozAtivo = recognition;
-  recognition.start();
-});
-
-// =========================================================================
-// MÓDULO PROGRAMADO: ROTINAS & TAREFAS NO FIRESTORE
-// =========================================================================
-async function carregarRotinasProgramadas() {
-  if (!usuarioAtual) return;
-
-  try {
-    const refRotinas = collection(db, "usuarios", usuarioAtual.uid, "rotinas_programadas");
-    const q = query(refRotinas, orderBy("criadoEm", "desc"));
-    const snapshot = await getDocs(q);
-    estadoRotinas.lista = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-  } catch (erro) {
-    console.warn("Falha ao ler rotinas do Firestore:", erro);
-    estadoRotinas.lista = [];
-  }
-
-  renderizarRotinasProgramadas();
-}
-
-function renderizarRotinasProgramadas() {
-  if (!scheduledList) return;
-
-  const total = estadoRotinas.lista.length;
-  const concluidas = estadoRotinas.lista.filter((r) => Boolean(r.concluida)).length;
-  const pendentes = total - concluidas;
-
-  if (schedKpiTotal) schedKpiTotal.textContent = String(total);
-  if (schedKpiPending) schedKpiPending.textContent = String(pendentes);
-  if (schedKpiDone) schedKpiDone.textContent = String(concluidas);
-
-  if (navBadgeScheduled) {
-    navBadgeScheduled.textContent = String(pendentes);
-    navBadgeScheduled.hidden = pendentes === 0;
-  }
-
-  const filtro = estadoRotinas.filtro;
-  const visiveis = estadoRotinas.lista.filter((r) => {
-    if (filtro === "all") return true;
-    if (filtro === "pending") return !r.concluida;
-    if (filtro === "done") return Boolean(r.concluida);
-    return r.categoria === filtro;
-  });
-
-  if (visiveis.length === 0) {
-    scheduledList.innerHTML = `
-      <div class="notebook-empty-state">
-        <span>Nenhuma rotina neste filtro. Adicione uma tarefa acima para organizar seu dia.</span>
-      </div>
-    `;
-    return;
-  }
-
-  scheduledList.innerHTML = "";
-  visiveis.forEach((rotina) => {
-    const item = document.createElement("div");
-    item.className = `scheduled-item ${rotina.concluida ? "completed" : ""}`;
-    item.innerHTML = `
-      <div class="scheduled-item-left">
-        <button type="button" class="scheduled-check-btn" aria-label="Alternar conclusão">
-          ${rotina.concluida ? "✓" : ""}
-        </button>
-        <div class="scheduled-item-info">
-          <strong>${escaparHtml(rotina.titulo)}</strong>
-          <div class="scheduled-meta-line">
-            <span class="sched-tag">${escaparHtml(rotina.categoria || "Geral")}</span>
-            <span>${escaparHtml(rotina.horario || "Hoje")}</span>
-            <span>• Prioridade ${escaparHtml(rotina.prioridade || "Média")}</span>
-          </div>
-        </div>
-      </div>
-      <button type="button" class="icon-btn" title="Excluir rotina" aria-label="Excluir rotina">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="3 6 5 6 21 6"/>
-          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-        </svg>
-      </button>
-    `;
-
-    item.querySelector(".scheduled-check-btn")?.addEventListener("click", async () => {
-      if (!usuarioAtual) return;
-      await updateDoc(
-        doc(db, "usuarios", usuarioAtual.uid, "rotinas_programadas", rotina.id),
-        { concluida: !rotina.concluida }
-      ).catch(() => {});
-      await carregarRotinasProgramadas();
-    });
-
-    item.querySelector(".icon-btn")?.addEventListener("click", async () => {
-      if (!usuarioAtual) return;
-      await deleteDoc(
-        doc(db, "usuarios", usuarioAtual.uid, "rotinas_programadas", rotina.id)
-      ).catch(() => {});
-      await carregarRotinasProgramadas();
-    });
-
-    scheduledList.appendChild(item);
-  });
-}
-
-scheduledForm?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!usuarioAtual) return;
-  const titulo = scheduledInputTitle?.value.trim();
-  if (!titulo) return;
-
-  await addDoc(collection(db, "usuarios", usuarioAtual.uid, "rotinas_programadas"), {
-    titulo,
-    horario: scheduledInputTime?.value.trim() || "Hoje",
-    categoria: scheduledInputCategory?.value || "Geral",
-    prioridade: scheduledInputPriority?.value || "Média",
-    concluida: false,
-    criadoEm: serverTimestamp()
-  });
-
-  scheduledForm.reset();
-  await carregarRotinasProgramadas();
-});
-
-document.querySelectorAll("[data-sched-filter]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    estadoRotinas.filtro = btn.dataset.schedFilter || "all";
-    document.querySelectorAll("[data-sched-filter]").forEach((el) => {
-      el.classList.toggle("active", el === btn);
-    });
-    renderizarRotinasProgramadas();
-  });
-});
-
-btnScheduledAiPlan?.addEventListener("click", async () => {
-  const resumoLista = estadoRotinas.lista.length
-    ? estadoRotinas.lista
-        .map(
-          (r) =>
-            `- [${r.concluida ? "x" : " "}] ${r.titulo} (${r.categoria}, ${r.horario}, Prioridade ${r.prioridade})`
-        )
-        .join("\n")
-    : "Nenhuma rotina cadastrada ainda — sugira um modelo produtivo padrão.";
-
-  const pergunta =
-    `Organize minhas rotinas programadas abaixo em um plano estratégico em Markdown (com tabela de horários, checkboxes de prioridade e gráfico de distribuição por categoria):\n\n${resumoLista}`;
-
-  navegarParaTela("chat");
-  await enviarPerguntaChatGeral(pergunta, SYSTEM_PROMPT_ROTINAS_GEMINI);
-});
-
-// =========================================================================
-// ABA ESTUDOS: CARTÕES VISUAIS E NOTEBOOKS NO FIRESTORE
-// =========================================================================
-document.querySelectorAll("[data-study-prompt]").forEach((card) => {
-  card.addEventListener("click", () => {
-    navegarParaTela("chat");
-    promptInput.value = `${card.dataset.studyPrompt} `;
-    atualizarEstadoBotaoEnviar();
-    promptInput.focus();
-  });
-});
-
-btnOpenNewNotebook?.addEventListener("click", () => {
-  if (!newNotebookPanel) return;
-  const abrir = newNotebookPanel.hidden;
-  newNotebookPanel.hidden = !abrir;
-  if (abrir) inputNotebookTitle?.focus();
-});
-
-btnCancelNewNotebook?.addEventListener("click", () => {
-  if (!newNotebookPanel) return;
-  newNotebookPanel.hidden = true;
-  newNotebookPanel.reset();
-});
-
-newNotebookPanel?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!usuarioAtual) return;
-
-  const titulo = inputNotebookTitle.value.trim();
-  const topicoAtual = inputNotebookTopic.value.trim();
-  if (!titulo || !topicoAtual) return;
-
-  try {
-    const refNotebooks = collection(db, "usuarios", usuarioAtual.uid, "notebooks_estudo");
-    const docRef = await addDoc(refNotebooks, {
-      titulo,
-      topicoAtual,
-      criadoEm: serverTimestamp(),
-      atualizadoEm: serverTimestamp()
-    });
-
-    newNotebookPanel.reset();
-    newNotebookPanel.hidden = true;
-    await carregarNotebooksEstudo();
-
-    abrirNotebookParaEstudo({
-      id: docRef.id,
-      titulo,
-      topicoAtual
-    });
-  } catch (erro) {
-    console.error("Erro ao criar notebook de estudo:", erro);
-  }
-});
-
-async function carregarNotebooksEstudo() {
-  if (!usuarioAtual || !notebooksList) return;
-
-  try {
-    const refNotebooks = collection(db, "usuarios", usuarioAtual.uid, "notebooks_estudo");
-    const q = query(refNotebooks, orderBy("atualizadoEm", "desc"));
-    const snapshot = await getDocs(q);
-
-    if (navBadgeStudies) {
-      navBadgeStudies.textContent = String(snapshot.size);
-      navBadgeStudies.hidden = snapshot.size === 0;
-    }
-
-    notebooksList.innerHTML = "";
-
-    if (snapshot.empty) {
-      notebooksList.innerHTML = `
-        <div class="notebook-empty-state">
-          <span>Nenhum notebook de estudo criado ainda. Clique em <strong>+ Novo notebook</strong> para organizar suas matérias.</span>
-        </div>
-      `;
-      return;
-    }
-
-    snapshot.forEach((docSnap) => {
-      const dados = docSnap.data();
-      const notebook = {
-        id: docSnap.id,
-        titulo: dados.titulo || "Notebook de estudos",
-        topicoAtual: dados.topicoAtual || "Revisão geral",
-        conversaId: dados.conversaId || null
-      };
-
-      const card = document.createElement("div");
-      card.className = "notebook-card";
-      card.setAttribute("role", "button");
-      card.setAttribute("tabindex", "0");
-      card.innerHTML = `
-        <div class="notebook-card-top">
-          <span class="notebook-book-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-              <rect x="4" y="2.5" width="16" height="19" rx="2.5" fill="currentColor"/>
-              <path d="M7.5 2.5v19" stroke="#09111e" stroke-width="1.6"/>
-              <rect x="10" y="6.5" width="7" height="2" rx="1" fill="#ffffff"/>
-            </svg>
-          </span>
-          <span class="notebook-card-title" title="${escaparHtml(notebook.titulo)}">${escaparHtml(
-        notebook.titulo
-      )}</span>
-          <button type="button" class="notebook-delete-btn" title="Excluir notebook" aria-label="Excluir notebook">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="3 6 5 6 21 6"/>
-              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-            </svg>
-          </button>
-        </div>
-        <div class="notebook-card-bottom">
-          <div class="notebook-continue-meta">
-            <span class="notebook-continue-label">Continuar aprendendo</span>
-            <span class="notebook-continue-topic">${escaparHtml(notebook.topicoAtual)}</span>
-          </div>
-          <span class="notebook-enter-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="15 10 20 15 15 20"/>
-              <path d="M4 4v7a4 4 0 0 0 4 4h12"/>
-            </svg>
-          </span>
-        </div>
-      `;
-
-      card.querySelector(".notebook-delete-btn")?.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        await excluirNotebookEstudo(notebook.id);
-      });
-
-      card.addEventListener("click", () => abrirNotebookParaEstudo(notebook));
-      card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          abrirNotebookParaEstudo(notebook);
-        }
-      });
-
-      notebooksList.appendChild(card);
-    });
-  } catch (erro) {
-    console.error("Erro ao carregar notebooks de estudo:", erro);
-    notebooksList.innerHTML = `
-      <div class="notebook-empty-state">
-        <span>Sem permissão para ler <code>notebooks_estudo</code>. Verifique as regras do Firestore.</span>
-      </div>
-    `;
-  }
-}
-
-async function excluirNotebookEstudo(notebookId) {
-  if (!usuarioAtual || !notebookId) return;
-  try {
-    await deleteDoc(doc(db, "usuarios", usuarioAtual.uid, "notebooks_estudo", notebookId));
-    if (notebookAtivoId === notebookId) notebookAtivoId = null;
-    await carregarNotebooksEstudo();
-  } catch (erro) {
-    console.error("Erro ao excluir notebook:", erro);
-  }
-}
-
-async function abrirNotebookParaEstudo(notebook) {
-  notebookAtivoId = notebook.id;
-
-  if (usuarioAtual && notebook.id) {
-    updateDoc(doc(db, "usuarios", usuarioAtual.uid, "notebooks_estudo", notebook.id), {
-      atualizadoEm: serverTimestamp()
-    }).catch(() => {});
-  }
-
-  if (notebook.conversaId) {
-    await carregarMensagensDaConversa(notebook.conversaId);
-  } else {
-    iniciarNovaConversa(false);
-  }
-
-  navegarParaTela("chat");
-  promptInput.value = `Continuar aprendendo "${notebook.topicoAtual}" em Markdown no notebook "${notebook.titulo}": `;
-  atualizarEstadoBotaoEnviar();
-  promptInput.focus();
-}
-
-// =========================================================================
-// VARZIA — HUB ESPORTIVO AO VIVO (ESPN BRASIL) + CHAT MARKDOWN & CHARTS
-// =========================================================================
-function inicializarBotoesLigasVarzIA() {
-  if (!varziaLeaguesBar) return;
-  varziaLeaguesBar.innerHTML = LIGAS_POPULARES_ESPN.map(
-    (l) => `
-      <button
-        type="button"
-        class="league-pill ${l.id === estadoVarzIA.ligaAtiva.id ? "active" : ""}"
-        data-league-id="${escaparHtml(l.id)}"
-      >
-        ${escaparHtml(l.nome)}
-      </button>
-    `
-  ).join("");
-
-  varziaLeaguesBar.querySelectorAll("[data-league-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const liga = LIGAS_POPULARES_ESPN.find((l) => l.id === btn.dataset.leagueId);
-      if (liga) {
-        estadoVarzIA.ligaAtiva = liga;
-        varziaLeaguesBar.querySelectorAll(".league-pill").forEach((b) => {
-          b.classList.toggle("active", b === btn);
-        });
-        carregarDadosVarzIA();
-      }
-    });
-  });
-}
-
-async function carregarDadosVarzIA() {
-  const liga = estadoVarzIA.ligaAtiva;
-  estadoVarzIA.carregando = true;
-  if (varziaKpiLeague) varziaKpiLeague.textContent = liga.nome;
-  if (varziaLastSync) varziaLastSync.textContent = `Buscando jogos e tabela de ${liga.nome} na ESPN Brasil...`;
-  if (varziaToolbarLeague) varziaToolbarLeague.textContent = `ESPN Brasil • ${liga.nome}`;
-
-  try {
-    const [placarRes, tabelaRes, noticiasRes] = await Promise.allSettled([
-      buscarPlacarLiga({ esporte: liga.esporte, liga: liga.liga }),
-      buscarClassificacaoLiga({ esporte: liga.esporte, liga: liga.liga }),
-      buscarNoticiasLiga({ esporte: liga.esporte, liga: liga.liga, limit: 8 })
-    ]);
-
-    estadoVarzIA.eventos =
-      placarRes.status === "fulfilled" ? placarRes.value.eventos || [] : [];
-    estadoVarzIA.noticias =
-      noticiasRes.status === "fulfilled" ? noticiasRes.value.articles || [] : [];
-
-    const entries =
-      tabelaRes.status === "fulfilled"
-        ? tabelaRes.value.data?.children?.[0]?.standings?.entries ||
-          tabelaRes.value.data?.standings?.entries ||
-          []
-        : [];
-    estadoVarzIA.classificacao = entries;
-    estadoVarzIA.ultimaSincronizacao = new Date();
-
-    const aoVivo = estadoVarzIA.eventos.filter((e) => e.status?.type?.state === "in").length;
-    if (varziaKpiMatches) varziaKpiMatches.textContent = String(estadoVarzIA.eventos.length);
-    if (varziaKpiLive) varziaKpiLive.textContent = aoVivo > 0 ? `${aoVivo} ao vivo` : "0 agora";
-    if (varziaKpiLeader) {
-      varziaKpiLeader.textContent =
-        entries[0]?.team?.displayName || estadoVarzIA.eventos[0]?.shortName || "Disponível";
-    }
-    if (varziaLastSync) {
-      varziaLastSync.textContent = `Atualizado às ${estadoVarzIA.ultimaSincronizacao.toLocaleTimeString(
-        "pt-BR"
-      )} • ${liga.nome}`;
-    }
-
-    renderizarJogosVarzIA();
-    renderizarClassificacaoVarzIA();
-    renderizarNoticiasVarzIA();
-  } catch (erro) {
-    if (varziaLastSync) {
-      varziaLastSync.textContent = `Feed ESPN indisponível (${erro.message}). Você ainda pode conversar com a VarzIA abaixo.`;
-    }
-  } finally {
-    estadoVarzIA.carregando = false;
-  }
-}
-
-function renderizarJogosVarzIA() {
-  if (!varziaGamesGrid) return;
-  if (estadoVarzIA.eventos.length === 0) {
-    varziaGamesGrid.innerHTML = `
-      <div class="notebook-empty-state">
-        <span>Nenhuma partida listada para esta janela de ${escaparHtml(
-          estadoVarzIA.ligaAtiva.nome
-        )}. Pergunte à VarzIA abaixo ou troque de campeonato acima.</span>
-      </div>
-    `;
-    return;
-  }
-
-  varziaGamesGrid.innerHTML = "";
-  estadoVarzIA.eventos.slice(0, 12).forEach((ev) => {
-    const comp = ev.competitions?.[0];
-    const times = comp?.competitors || [];
-    const casa = times.find((t) => t.homeAway === "home") || times[0] || {};
-    const fora = times.find((t) => t.homeAway === "away") || times[1] || {};
-    const state = ev.status?.type?.state || "pre";
-    const statusText =
-      ev.status?.type?.shortDetail ||
-      ev.status?.type?.description ||
-      formatarDataHoraBrasil(ev.date);
-    const casaNome = casa.team?.displayName || "Mandante";
-    const foraNome = fora.team?.displayName || "Visitante";
-    const casaLogo = casa.team?.logo || "";
-    const foraLogo = fora.team?.logo || "";
-    const casaPlacar = state === "pre" ? "-" : casa.score ?? "0";
-    const foraPlacar = state === "pre" ? "-" : fora.score ?? "0";
-    const badgeClass = state === "in" ? "live" : "";
-    const badgeLabel =
-      state === "in" ? `AO VIVO • ${statusText}` : `${statusText} • ${formatarDataHoraBrasil(ev.date)}`;
-
-    const card = document.createElement("article");
-    card.className = "varzia-match-card";
-    card.innerHTML = `
-      <div class="match-card-top">
-        <span class="match-status-badge ${badgeClass}">${escaparHtml(badgeLabel)}</span>
-      </div>
-      <div class="match-teams-box">
-        <div class="match-team-row">
-          <div class="match-team-info">
-            ${
-              casaLogo
-                ? `<img class="match-team-logo" src="${escaparHtml(casaLogo)}" alt="${escaparHtml(
-                    casaNome
-                  )}" loading="lazy" />`
-                : ""
-            }
-            <span class="match-team-name">${escaparHtml(casaNome)}</span>
-          </div>
-          <span class="match-team-score">${escaparHtml(casaPlacar)}</span>
-        </div>
-        <div class="match-team-row">
-          <div class="match-team-info">
-            ${
-              foraLogo
-                ? `<img class="match-team-logo" src="${escaparHtml(foraLogo)}" alt="${escaparHtml(
-                    foraNome
-                  )}" loading="lazy" />`
-                : ""
-            }
-            <span class="match-team-name">${escaparHtml(foraNome)}</span>
-          </div>
-          <span class="match-team-score">${escaparHtml(foraPlacar)}</span>
-        </div>
-      </div>
-      <div class="match-card-footer">
-        <span class="match-venue">${escaparHtml(comp?.venue?.fullName || estadoVarzIA.ligaAtiva.nome)}</span>
-        <div class="match-actions">
-          <button type="button" class="btn-secondary-pill btn-xs" data-match-action="lineup">Escalação</button>
-          <button type="button" class="btn-primary-notebook btn-xs" data-match-action="analyze">Analisar</button>
-        </div>
-      </div>
-    `;
-
-    card.querySelector('[data-match-action="analyze"]')?.addEventListener("click", () => {
-      enviarPerguntaVarzIA(
-        `Faça uma análise completa em Markdown (com tabela comparativa e gráfico) da partida ${casaNome} x ${foraNome} (${estadoVarzIA.ligaAtiva.nome} • ${statusText}).`
-      );
-    });
-
-    card.querySelector('[data-match-action="lineup"]')?.addEventListener("click", async () => {
-      let infoEscalacao = "";
-      try {
-        const esc = await buscarEscalacaoPartida({
-          esporte: estadoVarzIA.ligaAtiva.esporte,
-          liga: estadoVarzIA.ligaAtiva.liga,
-          eventId: ev.id
-        });
-        infoEscalacao = esc.equipes
-          .map(
-            (eq) =>
-              `**${eq.nome}** (${eq.formacao || "Formação não informada"}): ${eq.titulares
-                .map((j) => `${j.camisa ? "#" + j.camisa + " " : ""}${j.nome} (${j.posicao})`)
-                .join(", ")}`
-          )
-          .join("\n");
-      } catch {}
-
-      enviarPerguntaVarzIA(
-        `Mostre em tabela Markdown a escalação, formação tática e principais destaques de ${casaNome} x ${foraNome} (${estadoVarzIA.ligaAtiva.nome}).${
-          infoEscalacao ? `\n\nDados de escalação ESPN:\n${infoEscalacao}` : ""
-        }`
-      );
-    });
-
-    varziaGamesGrid.appendChild(card);
-  });
-}
-
-function renderizarClassificacaoVarzIA() {
-  if (!varziaStandingsWrap) return;
-  const entries = estadoVarzIA.classificacao || [];
-  if (varziaStandingsTitle) {
-    varziaStandingsTitle.textContent = `Classificação • ${estadoVarzIA.ligaAtiva.nome}`;
-  }
-
-  if (entries.length === 0) {
-    varziaStandingsWrap.innerHTML = `<div class="chart-loading-state">Tabela de classificação não disponível diretamente neste campeonato. Use o chat da VarzIA para consultar!</div>`;
-    return;
-  }
-
-  const getStat = (entry, names) => {
-    for (const n of names) {
-      const found = entry.stats?.find((s) => s.name === n || s.abbreviation === n);
-      if (found) return found.displayValue ?? "-";
-    }
-    return "-";
-  };
-
-  const rowsHtml = entries
-    .slice(0, 20)
-    .map((entry, idx) => {
-      const pts = getStat(entry, ["points", "PTS"]);
-      const jogos = getStat(entry, ["gamesPlayed", "GP"]);
-      const vitorias = getStat(entry, ["wins", "W"]);
-      const empates = getStat(entry, ["ties", "D"]);
-      const derrotas = getStat(entry, ["losses", "L"]);
-      const sg = getStat(entry, ["pointDifferential", "GD"]);
-      return `
-        <tr>
-          <td>${idx + 1}º</td>
-          <td><strong>${escaparHtml(entry.team?.displayName || "Time")}</strong></td>
-          <td><strong>${escaparHtml(pts)}</strong></td>
-          <td>${escaparHtml(jogos)}</td>
-          <td>${escaparHtml(vitorias)}</td>
-          <td>${escaparHtml(empates)}</td>
-          <td>${escaparHtml(derrotas)}</td>
-          <td>${escaparHtml(sg)}</td>
-        </tr>
-      `;
+/* ========================= Feed ========================= */
+
+function mensagemHtml(mensagem, indice) {
+  const anexos = (mensagem.anexos || [])
+    .map((anexo) => {
+      const rotulo = anexo.tipo === "imagem" ? "Imagem" : anexo.tipo === "codigo" ? "Código" : "Arquivo";
+      return `<span class="msg-anexo">${rotulo} · ${escaparHtml(anexo.nome)}</span>`;
     })
     .join("");
 
-  varziaStandingsWrap.innerHTML = `
-    <table class="varzia-standings-table">
-      <thead>
-        <tr><th>#</th><th>Equipe</th><th>PTS</th><th>J</th><th>V</th><th>E</th><th>D</th><th>SG</th></tr>
-      </thead>
-      <tbody>${rowsHtml}</tbody>
-    </table>
-  `;
+  if (mensagem.role === "user") {
+    return `<div class="msg msg-user" data-idx="${indice}"><div class="bubble">${escaparHtml(mensagem.text)}${
+      anexos ? `<div class="msg-anexos">${anexos}</div>` : ""
+    }</div></div>`;
+  }
+
+  const modeloNome =
+    mensagem.modelo ||
+    estado.modelos.find((m) => m.id === estado.modelo)?.nome ||
+    "";
+  const metaTags = [modeloNome, mensagem.provedor]
+    .filter(Boolean)
+    .map((t) => `<span>${escaparHtml(t)}</span>`)
+    .join("");
+
+  const corpo = mensagem.pendente
+    ? `<p class="pendente">${escaparHtml(mensagem.pendente)}</p>`
+    : renderizarMarkdown(mensagem.text || "");
+
+  const acoes =
+    !mensagem.streaming && mensagem.text
+      ? `<div class="msg-actions">
+          <button type="button" class="msg-action" data-copiar="${indice}">Copiar</button>
+          <button type="button" class="msg-action" data-canvas="${indice}">Abrir no canvas</button>
+        </div>`
+      : "";
+
+  return `<div class="msg msg-ai ${mensagem.erro ? "msg-error" : ""}" data-idx="${indice}">
+    <div class="ai-avatar"><img src="/ASSETS/WILLIAN.png" alt="" /></div>
+    <div class="msg-body">
+      <div class="msg-meta"><strong>WillIAn</strong>${metaTags}</div>
+      <div class="md ${mensagem.streaming ? "streaming" : ""}">${corpo}</div>
+      ${acoes}
+    </div>
+  </div>`;
 }
 
-function renderizarNoticiasVarzIA() {
-  if (!varziaNewsGrid) return;
-  if (estadoVarzIA.noticias.length === 0) {
-    varziaNewsGrid.innerHTML = `<div class="notebook-empty-state"><span>Sem notícias recentes retornadas para esta liga no momento.</span></div>`;
+function renderFeed(forcarScroll = false) {
+  const conversa = conversaAtual();
+  const inner = $("feed-inner");
+  if (!conversa || !conversa.mensagens.length) {
+    inner.innerHTML = "";
     return;
   }
+  inner.innerHTML = conversa.mensagens.map((m, i) => mensagemHtml(m, i)).join("");
+  if (forcarScroll) rolarParaFim(true);
+  else rolarParaFim();
+}
 
-  varziaNewsGrid.innerHTML = "";
-  estadoVarzIA.noticias.slice(0, 6).forEach((art) => {
-    const card = document.createElement("article");
-    card.className = "varzia-news-card";
-    card.innerHTML = `
-      <div>
-        <h4>${escaparHtml(art.headline || "Notícia Esportiva")}</h4>
-        <p>${escaparHtml(art.description || "")}</p>
-      </div>
-      <div class="match-actions">
-        <button type="button" class="btn-secondary-pill btn-xs">Resumir em Markdown</button>
-      </div>
-    `;
-    card.querySelector("button")?.addEventListener("click", () => {
-      enviarPerguntaVarzIA(
-        `Comente e contextualize em Markdown esta notícia da ESPN (${estadoVarzIA.ligaAtiva.nome}): "${art.headline}" — ${art.description || ""}`
-      );
-    });
-    varziaNewsGrid.appendChild(card);
+function rolarParaFim(forcar = false) {
+  const area = $("content");
+  const perto = area.scrollHeight - area.scrollTop - area.clientHeight < 180;
+  if (forcar || perto) area.scrollTop = area.scrollHeight;
+}
+
+let ultimoFrameBolha = 0;
+function atualizarBolhaStreaming(indice) {
+  const conversa = conversaAtual();
+  const mensagem = conversa?.mensagens[indice];
+  if (!mensagem) return;
+  const agora = performance.now();
+  if (agora - ultimoFrameBolha < 70) return;
+  ultimoFrameBolha = agora;
+
+  const alvo = document.querySelector(`#feed-inner .msg-ai[data-idx="${indice}"] .md`);
+  if (!alvo) return;
+  alvo.classList.toggle("streaming", Boolean(mensagem.streaming));
+  alvo.innerHTML = mensagem.pendente
+    ? `<p class="pendente">${escaparHtml(mensagem.pendente)}</p>`
+    : renderizarMarkdown(mensagem.text || "");
+  rolarParaFim();
+}
+
+/* ========================= Chat ========================= */
+
+function sessaoPersistivel() {
+  return !estado.local && Boolean(estado.usuario?.uid) && Boolean(firebase);
+}
+
+function persistirMensagem(conversa, papel, texto) {
+  if (!sessaoPersistivel() || !texto) return;
+  firebase
+    .salvarMensagemFirestore(estado.usuario.uid, conversa.id, conversa.titulo, papel, texto)
+    .catch(() => {});
+}
+
+function resumoAgro() {
+  const a = estado.agro;
+  if (!a) return "";
+  const solo =
+    a.umidadeSoloSuperficial === null || a.umidadeSoloSuperficial === undefined
+      ? "não informada"
+      : `${(a.umidadeSoloSuperficial * 100).toFixed(0)}%`;
+  return [
+    `Local: ${a.localizacao?.nome || "—"} (Open-Meteo)`,
+    `Chuva hoje: ${a.chuvaHojeMm} mm | ontem: ${a.chuvaOntemMm} mm`,
+    `Acumulado 7 dias: ${a.acumuladoUltimos7DiasMm} mm | previsão 7 dias: ${a.previsaoProximos7DiasMm} mm`,
+    `Umidade do solo (0–1 cm): ${solo}`
+  ].join("\n");
+}
+
+function formatarTamanho(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function extensaoTexto(nome) {
+  return /\.(txt|md|markdown|js|mjs|cjs|ts|tsx|jsx|json|css|scss|html?|csv|tsv|py|java|c|cpp|h|cs|go|rs|php|rb|sql|yml|yaml|xml|sh|env|ini|toml)$/i.test(
+    String(nome || "")
+  );
+}
+
+function lerArquivoComoAnexo(arquivo) {
+  return new Promise((resolve, reject) => {
+    const ehImagem = /^image\//i.test(arquivo.type || "");
+    const leitor = new FileReader();
+
+    if (ehImagem) {
+      if (arquivo.size > 2 * 1024 * 1024) {
+        reject(new Error(`${arquivo.name}: imagem acima de 2 MB.`));
+        return;
+      }
+      leitor.onload = () =>
+        resolve({
+          nome: arquivo.name,
+          tipo: "imagem",
+          mime: arquivo.type,
+          dataUrl: String(leitor.result),
+          tamanho: arquivo.size
+        });
+    } else if (/^text\//i.test(arquivo.type || "") || extensaoTexto(arquivo.name)) {
+      if (arquivo.size > 1024 * 1024) {
+        reject(new Error(`${arquivo.name}: arquivo de texto acima de 1 MB.`));
+        return;
+      }
+      leitor.onload = () =>
+        resolve({
+          nome: arquivo.name,
+          tipo: "texto",
+          mime: arquivo.type || "text/plain",
+          conteudo: String(leitor.result).slice(0, 30000),
+          tamanho: arquivo.size
+        });
+    } else {
+      reject(new Error(`${arquivo.name}: formato não suportado.`));
+      return;
+    }
+
+    leitor.onerror = () => reject(new Error(`${arquivo.name}: falha ao ler o arquivo.`));
+    if (ehImagem) leitor.readAsDataURL(arquivo);
+    else leitor.readAsText(arquivo);
   });
 }
 
-document.querySelectorAll("[data-varzia-tab]").forEach((tab) => {
-  tab.addEventListener("click", () => {
-    const alvo = tab.dataset.varziaTab || "games";
-    estadoVarzIA.abaAtiva = alvo;
-    document.querySelectorAll("[data-varzia-tab]").forEach((el) => {
-      el.classList.toggle("active", el === tab);
-    });
-    if (varziaPanelGames) varziaPanelGames.hidden = alvo !== "games";
-    if (varziaPanelStandings) varziaPanelStandings.hidden = alvo !== "standings";
-    if (varziaPanelNews) varziaPanelNews.hidden = alvo !== "news";
-  });
-});
-
-btnVarziaRefresh?.addEventListener("click", () => carregarDadosVarzIA());
-
-btnVarziaAiRound?.addEventListener("click", () => {
-  enviarPerguntaVarzIA(
-    `Faça um resumo completo da rodada atual de ${estadoVarzIA.ligaAtiva.nome} em Markdown com tabela de jogos, destaques e um gráfico Google Charts.`
-  );
-});
-
-btnVarziaChartStandings?.addEventListener("click", () => {
-  enviarPerguntaVarzIA(
-    `Gere uma análise da classificação de ${estadoVarzIA.ligaAtiva.nome} em Markdown com tabela do G-6 e gráfico Google Charts de pontuação.`
-  );
-});
-
-btnVarziaShowHub?.addEventListener("click", () => {
-  if (varziaWelcomeBox) varziaWelcomeBox.hidden = false;
-  if (varziaChatToolbar) varziaChatToolbar.hidden = true;
-  atualizarModoTelaInicial();
-});
-
-function iniciarNovaConversaVarzIA() {
-  estadoVarzIA.historicoAtual = [];
-  if (varziaChatFeed) {
-    varziaChatFeed.innerHTML = "";
-    varziaChatFeed.hidden = true;
+function adicionarAnexo(anexo) {
+  if (estado.anexos.length >= 6) {
+    toast("Limite de 6 anexos por mensagem.");
+    return;
   }
-  if (varziaWelcomeBox) varziaWelcomeBox.hidden = false;
-  if (varziaChatToolbar) varziaChatToolbar.hidden = true;
-
-  promptInput.value = "";
-  atualizarEstadoBotaoEnviar();
-  navegarParaTela("sports");
-}
-
-async function adicionarBalaoVarzIA(papel, texto) {
-  if (varziaWelcomeBox) varziaWelcomeBox.hidden = true;
-  if (varziaChatToolbar) varziaChatToolbar.hidden = false;
-  if (varziaChatFeed) varziaChatFeed.hidden = false;
-  atualizarModoTelaInicial();
-
-  const balao = document.createElement("div");
-  balao.className = `msg-bubble ${papel}`;
-  if (papel === "model") {
-    await renderizarBalaoModelo(balao, texto, {}, true);
+  if (anexo.tipo === "imagem") {
+    const totalBytes =
+      estado.anexos.reduce((soma, item) => soma + (item.dataUrl?.length || 0), 0) +
+      (anexo.dataUrl?.length || 0);
+    if (totalBytes > 3600000) {
+      toast("As imagens somam mais de 3,5 MB. Envie menos fotos por mensagem.");
+      return;
+    }
   } else {
-    balao.textContent = texto;
+    const totalTexto =
+      estado.anexos.reduce((soma, item) => soma + (item.conteudo?.length || 0), 0) +
+      (anexo.conteudo?.length || 0);
+    if (totalTexto > 60000) {
+      toast("Os textos somam mais de 60 mil caracteres. Reduza os anexos.");
+      return;
+    }
   }
-
-  varziaChatFeed.appendChild(balao);
-  varziaChatFeed.scrollTop = varziaChatFeed.scrollHeight;
-  return balao;
+  estado.anexosSeq += 1;
+  estado.anexos.push({ id: estado.anexosSeq, ...anexo });
+  renderAnexos();
+  atualizarBotaoEnviar();
 }
 
-async function enviarPerguntaVarzIA(perguntaUsuario) {
-  if (estadoVarzIA.processando || !perguntaUsuario.trim()) return;
-  estadoVarzIA.processando = true;
+function renderAnexos() {
+  const caixa = $("anexos");
+  caixa.hidden = estado.anexos.length === 0;
+  caixa.innerHTML = estado.anexos
+    .map(
+      (anexo) => `<span class="anexo-chip" data-anexo="${anexo.id}" title="${escaparHtml(anexo.nome)}">
+        ${anexo.tipo === "imagem" && anexo.dataUrl ? `<img src="${escaparHtml(anexo.dataUrl)}" alt="" />` : ""}
+        <span class="nome">${escaparHtml(anexo.tipo === "codigo" ? `código · ${anexo.nome}` : anexo.nome)}</span>
+        <span>${escaparHtml(formatarTamanho(anexo.tamanho))}</span>
+        <button type="button" data-remover-anexo="${anexo.id}" aria-label="Remover ${escaparHtml(anexo.nome)}">×</button>
+      </span>`
+    )
+    .join("");
+}
 
-  const historicoAnterior = [...estadoVarzIA.historicoAtual];
-  await adicionarBalaoVarzIA("user", perguntaUsuario);
-  estadoVarzIA.historicoAtual.push({ papel: "user", texto: perguntaUsuario });
+function limparAnexos() {
+  estado.anexos = [];
+  renderAnexos();
+  atualizarBotaoEnviar();
+}
 
-  const balaoResposta = await adicionarBalaoVarzIA(
-    "model",
-    "_Consultando ESPN Brasil e gerando análise em Markdown..._"
+function montarPromptComAnexos(texto) {
+  const blocos = estado.anexos
+    .filter((anexo) => anexo.tipo !== "imagem" && typeof anexo.conteudo === "string" && anexo.conteudo.trim())
+    .map((anexo) => {
+      const rotulo = anexo.tipo === "codigo" ? "Código" : "Arquivo";
+      return `\n\n[${rotulo}: ${anexo.nome}]\n\`\`\`${anexo.lang || ""}\n${anexo.conteudo}\n\`\`\``;
+    })
+    .join("");
+  return `${texto}${blocos}`.trim();
+}
+
+async function processarArquivos(listaArquivos) {
+  const arquivos = Array.from(listaArquivos || []);
+  for (const arquivo of arquivos) {
+    try {
+      const anexo = await lerArquivoComoAnexo(arquivo);
+      adicionarAnexo(anexo);
+    } catch (erro) {
+      toast(erro?.message || "Não foi possível anexar o arquivo.");
+    }
+  }
+}
+
+/* ========================= Canvas ========================= */
+
+function atualizarPreviewCanvas() {
+  const texto = $("canvas-editor").value;
+  $("canvas-preview").innerHTML =
+    renderizarMarkdown(texto) || '<p class="empty-note">A pré-visualização do markdown aparece aqui.</p>';
+}
+
+function abrirCanvas(textoInicial = "") {
+  $("canvas-editor").value = textoInicial;
+  atualizarPreviewCanvas();
+  $("canvas-panel").hidden = false;
+  estado.canvasAberto = true;
+  atualizarVisibilidade();
+  $("canvas-editor").focus();
+}
+
+function fecharCanvas() {
+  $("canvas-panel").hidden = true;
+  estado.canvasAberto = false;
+  atualizarVisibilidade();
+}
+
+function usarCanvasNoChat() {
+  const texto = $("canvas-editor").value.trim();
+  fecharCanvas();
+  if (!texto) return;
+  $("input-prompt").value = texto;
+  ajustarAlturaInput();
+  atualizarBotaoEnviar();
+  $("input-prompt").focus();
+}
+
+/* ========================= Modal de código ========================= */
+
+function abrirModalCodigo() {
+  $("modal-codigo").hidden = false;
+  $("codigo-texto").focus();
+}
+
+function fecharModalCodigo() {
+  $("modal-codigo").hidden = true;
+}
+
+function anexarCodigoDoModal() {
+  const codigo = $("codigo-texto").value.trim();
+  if (!codigo) {
+    toast("Cole algum código antes de anexar.");
+    return;
+  }
+  const linguagem = $("codigo-lang").value.trim() || "texto";
+  adicionarAnexo({
+    nome: `trecho.${linguagem}`,
+    tipo: "codigo",
+    mime: "text/plain",
+    conteudo: codigo,
+    lang: linguagem,
+    tamanho: codigo.length
+  });
+  $("codigo-texto").value = "";
+  fecharModalCodigo();
+}
+
+async function montarInstrucaoSistema(pergunta) {
+  const base = [
+    "Você é o WillIAn, assistente de IA da W3Labs.",
+    "Responda em português do Brasil, de forma clara e objetiva.",
+    "Responda SEMPRE em Markdown bem formatado: títulos curtos, listas, tabelas quando fizer sentido e blocos de código com linguagem.",
+    "Nunca invente dados atuais. Se faltar informação, diga o que sabe e o que não sabe.",
+    `Data e hora atuais: ${new Date().toLocaleString("pt-BR")}.`
+  ].join(" ");
+
+  if (estado.view === "sports") {
+    let contexto = "";
+    try {
+      const dados = await coletarContextoEsportivoParaIA({ pergunta });
+      contexto = dados?.textoContexto || "";
+    } catch {
+      contexto = "";
+    }
+    return [
+      base,
+      "Você atua como VarzIA, analista esportivo da WillIAn.",
+      "Priorize os dados reais da ESPN Brasil fornecidos abaixo (placares, horários de Brasília, tabela e notícias).",
+      "Cite a fonte como ESPN Brasil quando usar esses dados. Se o contexto vier vazio, avise que o feed não respondeu.",
+      "Quando falar de escalação, use uma tabela Markdown com Posição, Número e Jogador e descreva a formação linha por linha, como um quadro tático de TV.",
+      contexto ? `\n--- CONTEXTO ESPN ---\n${contexto}\n--- FIM ---` : "\n(Contexto ESPN indisponível nesta consulta.)"
+    ].join("\n");
+  }
+
+  if (estado.view === "agro") {
+    const resumo = resumoAgro();
+    return [
+      base,
+      "Você atua como assistente agronômico: interprete chuva, evapotranspiração e umidade do solo.",
+      "Seja prático e sugira janelas de plantio, colheita, pulverização e irrigação com base nos números.",
+      "Responda com uma tabela Markdown curta (manejo, janela recomendada e motivo) seguida de recomendações objetivas.",
+      resumo ? `\n--- DADOS OPEN-METEO ---\n${resumo}\n--- FIM ---` : ""
+    ].join("\n");
+  }
+
+  return base;
+}
+
+async function enviarChatLegado(prompt, historico, onChunk, signal) {
+  const resposta = await fetch("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify({ prompt, model: estado.modelo, history: historico, stream: true })
+  });
+  if (!resposta.ok || !resposta.body) {
+    const detalhe = await resposta.json().catch(() => ({}));
+    throw new Error(detalhe.erro || `Falha na requisição (HTTP ${resposta.status}).`);
+  }
+
+  const leitor = resposta.body.getReader();
+  const decodificador = new TextDecoder("utf-8");
+  let buffer = "";
+  let texto = "";
+  let modelo = estado.modelo;
+  let provedor = "UnoRouter";
+
+  while (true) {
+    const { done, value } = await leitor.read();
+    if (done) break;
+    buffer += decodificador.decode(value, { stream: true });
+    const linhas = buffer.split("\n");
+    buffer = linhas.pop() || "";
+    for (const linha of linhas) {
+      const limpa = linha.trim();
+      if (!limpa.startsWith("data:")) continue;
+      const payload = limpa.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const evento = JSON.parse(payload);
+        if (evento.error) throw new Error(evento.error);
+        if (evento.modelo) modelo = evento.modelo;
+        if (evento.provedor) provedor = evento.provedor;
+        if (evento.delta) {
+          texto += evento.delta;
+          onChunk(evento.delta, texto, { modelo, provedor });
+        }
+      } catch {
+        /* fragmento parcial */
+      }
+    }
+  }
+  return { texto, modelo, provedor };
+}
+
+async function enviarChatComImagens(prompt, historico, anexos, onChunk, opcoes) {
+  const resposta = await fetch("/api/gemini/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal: opcoes.signal,
+    body: JSON.stringify({
+      prompt,
+      history: historico,
+      attachments: anexos,
+      systemInstruction: opcoes.systemInstruction,
+      reasoningLevel: opcoes.reasoningLevel
+    })
+  });
+  const dados = await resposta.json().catch(() => ({}));
+  if (!resposta.ok) throw new Error(dados.erro || `Falha na requisição (HTTP ${resposta.status}).`);
+  const texto = dados.resposta || "";
+  onChunk(texto, texto);
+  return { texto, modelo: dados.modelo, provedor: dados.provedor || "Gemini" };
+}
+
+async function enviarMensagem(textoForcado) {
+  if (estado.gerando) return;
+  const texto = (textoForcado ?? $("input-prompt").value).trim();
+  if (!texto && estado.anexos.length === 0) return;
+
+  const anexosMensagem = estado.anexos.map(({ id, ...anexo }) => anexo);
+  const promptEnviado = montarPromptComAnexos(texto) || "Analise os anexos enviados.";
+  const modo = estado.view === "sports" ? "sports" : estado.view === "agro" ? "agro" : "chat";
+  const conversa = conversaAtual() || criarConversa(modo);
+  const historico = conversa.mensagens
+    .filter((m) => m.text && !m.erro && !m.streaming)
+    .map((m) => ({ papel: m.role === "user" ? "user" : "model", texto: m.text }));
+
+  conversa.mensagens.push({ role: "user", text: texto, anexos: anexosMensagem });
+  const bolha = {
+    role: "assistant",
+    text: "",
+    streaming: true,
+    pendente: estado.view === "sports" ? "Consultando a ESPN Brasil…" : ""
+  };
+  conversa.mensagens.push(bolha);
+  const indiceBolha = conversa.mensagens.length - 1;
+
+  conversa.atualizadoEm = Date.now();
+  if (conversa.mensagens.length <= 2) {
+    conversa.titulo =
+      texto.replace(/\s+/g, " ").slice(0, 62) ||
+      `Anexos · ${anexosMensagem.map((a) => a.nome).join(", ")}`.slice(0, 62);
+  }
+
+  $("input-prompt").value = "";
+  ajustarAlturaInput();
+  limparAnexos();
+  estado.gerando = true;
+  estado.abort = new AbortController();
+  atualizarBotaoEnviar();
+
+  salvarConversas();
+  renderHistorico($("input-busca").value);
+  renderFeed(true);
+  atualizarVisibilidade();
+  persistirMensagem(
+    conversa,
+    "user",
+    texto || `Anexos: ${anexosMensagem.map((a) => a.nome).join(", ")}`
   );
 
   try {
-    let blocoTempoReal = "";
-    try {
-      const contextoEspn = await coletarContextoEsportivoParaIA({
-        esportePadrao: estadoVarzIA.ligaAtiva.esporte,
-        ligaPadrao: estadoVarzIA.ligaAtiva.liga,
-        pergunta: perguntaUsuario
-      });
-      if (contextoEspn?.textoContexto) {
-        blocoTempoReal = `\n\n[Dados complementares em tempo real da ESPN Brasil]:\n${contextoEspn.textoContexto}`;
-      }
-    } catch {}
+    const systemInstruction = await montarInstrucaoSistema(texto || "análise dos anexos");
+    bolha.pendente = "";
+    atualizarBolhaStreaming(indiceBolha);
 
-    const resultado = await executarPromptIADinamico({
-      promptUsuario: perguntaUsuario,
-      systemInstruction: `${SYSTEM_PROMPT_VARZIA_GEMINI}${blocoTempoReal}`,
-      historico: historicoAnterior,
-      balaoResposta,
-      feedContainer: varziaChatFeed
-    });
+    const onChunk = (delta, completo) => {
+      bolha.text = completo || bolha.text + delta;
+      atualizarBolhaStreaming(indiceBolha);
+    };
+    const opcoes = {
+      systemInstruction,
+      signal: estado.abort.signal,
+      reasoningLevel: "Alto",
+      attachments: anexosMensagem
+        .filter((anexo) => anexo.tipo === "imagem" && anexo.dataUrl)
+        .map((anexo) => ({ nome: anexo.nome, tipo: "imagem", mime: anexo.mime, dataUrl: anexo.dataUrl }))
+    };
 
-    estadoVarzIA.historicoAtual.push({ papel: "model", texto: resultado.texto });
+    const resultado = opcoes.attachments.length
+      ? await enviarChatComImagens(promptEnviado, historico, opcoes.attachments, onChunk, opcoes)
+      : unoRouter
+        ? await unoRouter.enviarChatUnoRouterStream(promptEnviado, estado.modelo, historico, onChunk, opcoes)
+        : await enviarChatLegado(promptEnviado, historico, onChunk, estado.abort.signal);
+
+    bolha.text = resultado?.texto || bolha.text || "Sem resposta textual retornada.";
+    bolha.modelo = resultado?.modelo || estado.modelo;
+    bolha.provedor = resultado?.provedor || "";
+    bolha.streaming = false;
   } catch (erro) {
-    await renderizarBalaoModelo(
-      balaoResposta,
-      `### Não foi possível concluir a análise\n\n- **Detalhe:** ${erro.message}`,
-      { modelo: obterRotuloModeloAtivo(), provedor: "Erro" },
-      false
-    );
+    bolha.streaming = false;
+    bolha.pendente = "";
+    if (erro?.name === "AbortError") {
+      bolha.text = bolha.text || "Geração interrompida.";
+    } else {
+      bolha.erro = true;
+      bolha.text = `Não foi possível gerar a resposta. ${erro?.message || "Tente novamente."}`;
+    }
   } finally {
-    estadoVarzIA.processando = false;
-    varziaChatFeed.scrollTop = varziaChatFeed.scrollHeight;
+    estado.gerando = false;
+    estado.abort = null;
+    conversa.atualizadoEm = Date.now();
+    salvarConversas();
+    renderFeed();
+    renderHistorico($("input-busca").value);
+    atualizarBotaoEnviar();
+    if (!bolha.erro && bolha.text) persistirMensagem(conversa, "model", bolha.text);
   }
 }
 
-// =========================================================================
-// AGRO — CENTRAL COMPLETA (FIRESTORE + OPEN-METEO + MINI CHART + BENTO)
-// =========================================================================
-const CONFIG_MODULOS_AGRO = {
-  propriedade: {
-    titulo: "Propriedade Rural",
-    promptBase:
-      "Analise em Markdown com tabela e gráfico os dados da(s) minha(s) propriedade(s) cadastrada(s) no Firestore, área total e potencial produtivo:"
-  },
-  unidade: {
-    titulo: "Unidade / Talhão",
-    promptBase:
-      "Avalie em Markdown a divisão de unidades/talhões cadastrados na propriedade e gere um gráfico comparativo de áreas:"
-  },
-  plantio: {
-    titulo: "Registro de Plantio",
-    promptBase:
-      "Analise em Markdown os plantios ativos no Firestore, janela de semeadura, população de plantas e insumos utilizados:"
-  },
-  colheita: {
-    titulo: "Registro de Colheita",
-    promptBase:
-      "Calcule produtividade média (sc/ha), descontos de umidade e comissões/porcentagens de salário sobre as colheitas registradas, exibindo tabela e gráfico:"
-  },
-  pluviometro: {
-    titulo: "Pluviômetro (Open-Meteo mm)",
-    promptBase:
-      "Com base nos milímetros (mm) de chuva registrados no pluviômetro e na previsão Open-Meteo, gere um gráfico de colunas e avalie a janela de pulverização, plantio e colheita:"
-  },
-  diesel: {
-    titulo: "Estoque de Diesel",
-    promptBase:
-      "Faça o balanço do estoque de diesel (entradas vs abastecimentos por máquina) em tabela Markdown + gráfico e estime a autonomia:"
-  },
-  inventario: {
-    titulo: "Inventário (Máquinas & Insumos)",
-    promptBase:
-      "Revise meu inventário rural (maquinário, implementos, sementes e defensivos) em tabela Markdown e aponte necessidades de reposição:"
-  },
-  revisoes: {
-    titulo: "Revisões de Maquinário",
-    promptBase:
-      "Verifique as revisões preventivas das máquinas cadastradas no inventário, horímetros e alertas de manutenção:"
-  },
-  salario: {
-    titulo: "Porcentagem de Salário & Comissões",
-    promptBase:
-      "Calcule em tabela Markdown os valores de salário base + porcentagem sobre produção/colheita para cada operador/colaborador cadastrado:"
-  },
-  manuais: {
-    titulo: "Manuais Técnicos & Guias",
-    promptBase:
-      "Consulte os manuais técnicos e protocolos salvos no Firestore e resuma os parâmetros operacionais em Markdown:"
-  }
-};
-
-function obterRegistrosPorCategoria(categoria) {
-  return estadoAgro.registros.filter((r) => r.categoria === categoria);
+function pararGeracao() {
+  estado.abort?.abort();
 }
 
-async function renderizarMiniGraficoPluviometriaAgro(dadosChuva) {
-  if (!agroMiniChart || !dadosChuva?.historicoDiario?.length) return;
-  const g = await garantirGoogleChartsCarregado();
-  if (!g?.visualization?.DataTable) {
-    agroMiniChart.innerHTML = `<p class="chart-loading-state">Previsão carregada (${dadosChuva.chuvaHojeMm} mm hoje).</p>`;
-    return;
-  }
-
-  const tema = obterTemaAtivoObj();
-  const ultimos7 = dadosChuva.historicoDiario.slice(-8);
-  const data = new window.google.visualization.DataTable();
-  data.addColumn("string", "Dia");
-  data.addColumn("number", "Chuva (mm)");
-  data.addRows(
-    ultimos7.map((d) => [d.data.slice(5).split("-").reverse().join("/"), Number(d.chuvaMm || 0)])
-  );
-
-  const largura = Math.max(250, agroMiniChart.clientWidth - 10);
-  const chart = new window.google.visualization.ColumnChart(agroMiniChart);
-  chart.draw(data, {
-    width: largura,
-    height: 190,
-    backgroundColor: "transparent",
-    colors: [tema.accent],
-    legend: { position: "none" },
-    hAxis: { textStyle: { color: "#cbd5e1", fontSize: 10 } },
-    vAxis: {
-      textStyle: { color: "#94a3b8", fontSize: 10 },
-      gridlines: { color: "rgba(255,255,255,0.08)" }
-    },
-    chartArea: { left: 36, top: 14, width: "86%", height: "72%" }
-  });
+function ajustarAlturaInput() {
+  const area = $("input-prompt");
+  area.style.height = "auto";
+  area.style.height = `${Math.min(area.scrollHeight, 190)}px`;
 }
 
-function renderizarPainelClimaticoAgro(dadosChuva) {
-  if (!dadosChuva) return;
+function atualizarBotaoEnviar() {
+  const vazio = !$("input-prompt").value.trim() && estado.anexos.length === 0;
+  $("btn-enviar").disabled = vazio || estado.gerando;
+  $("btn-parar").hidden = !estado.gerando;
+}
 
-  if (agroClimateLocation) {
-    agroClimateLocation.textContent = `Clima & Chuva • ${dadosChuva.localizacao.nome}`;
-  }
-  if (agroClimateSoil) {
-    const umid =
-      dadosChuva.umidadeSoloSuperficial !== null
-        ? `${(dadosChuva.umidadeSoloSuperficial * 100).toFixed(0)}% umid. solo`
-        : "Open-Meteo ativo";
-    agroClimateSoil.textContent = umid;
+/* ========================= Modelos ========================= */
+
+function nomeModelo(id) {
+  return estado.modelos.find((m) => m.id === id)?.nome || id;
+}
+
+function renderMenuModelos() {
+  const menu = $("menu-modelos");
+  const grupos = new Map();
+  for (const modelo of estado.modelos) {
+    const grupo = modelo.subProvedor || "Modelos";
+    if (!grupos.has(grupo)) grupos.set(grupo, []);
+    grupos.get(grupo).push(modelo);
   }
 
-  if (agroForecastStrip && Array.isArray(dadosChuva.historicoDiario)) {
-    const dias = dadosChuva.historicoDiario.slice(6, 14);
-    agroForecastStrip.innerHTML = dias
-      .map((d) => {
-        const labelDia = d.data.slice(5).split("-").reverse().join("/");
-        return `
-          <div class="forecast-day-chip ${d.periodo === "hoje" ? "today" : ""}">
-            <span>${d.periodo === "hoje" ? "Hoje" : labelDia}</span>
-            <strong>${d.chuvaMm} mm</strong>
-            <span>${d.tempMin ?? "-"}° / ${d.tempMax ?? "-"}°</span>
-            <span>Prob: ${d.probabilidadePct ?? 0}%</span>
-          </div>
-        `;
-      })
+  let html = "";
+  for (const [grupo, modelos] of grupos) {
+    html += `<div class="model-group">${escaparHtml(grupo)}</div>`;
+    html += modelos
+      .map(
+        (m) => `<button type="button" class="model-option ${m.id === estado.modelo ? "selected" : ""}" data-modelo="${escaparHtml(m.id)}">
+          <span class="mo-info">
+            <span class="mo-name">${escaparHtml(m.nome)}</span>
+            <span class="mo-desc">${escaparHtml(m.descricao || m.provedor || "")}</span>
+          </span>
+          <span class="mo-ctx">${escaparHtml(m.contexto || "")}</span>
+        </button>`
+      )
       .join("");
   }
 
-  renderizarMiniGraficoPluviometriaAgro(dadosChuva);
+  menu.innerHTML = html || `<div class="model-group">Nenhum modelo disponível</div>`;
+  $("modelo-atual").textContent = nomeModelo(estado.modelo);
+
+  const select = $("select-modelo-settings");
+  if (select) {
+    select.innerHTML = estado.modelos
+      .map(
+        (m) =>
+          `<option value="${escaparHtml(m.id)}" ${m.id === estado.modelo ? "selected" : ""}>${escaparHtml(m.nome)}</option>`
+      )
+      .join("");
+  }
 }
 
-async function sincronizarPluviometriaAgro(forcarCidade = "") {
-  const propriedades = obterRegistrosPorCategoria("propriedade");
-  const propPrincipal = propriedades[0] || {};
+function selecionarModelo(id) {
+  estado.modelo = id;
+  localStorage.setItem("willian_modelo", id);
+  $("modelo-atual").textContent = nomeModelo(id);
+  $("menu-modelos").hidden = true;
+  $("btn-modelo").setAttribute("aria-expanded", "false");
+  renderMenuModelos();
+}
+
+async function carregarModelos() {
+  try {
+    const resposta = await fetch("/api/models");
+    if (!resposta.ok) throw new Error();
+    const dados = await resposta.json();
+    const lista = (dados.models || []).filter((m) => m.disponivel !== false);
+    estado.modelos = lista;
+    estado.defaultModel = dados.defaultModel || "";
+    if (!lista.some((m) => m.id === estado.modelo)) {
+      estado.modelo = lista.some((m) => m.id === estado.defaultModel)
+        ? estado.defaultModel
+        : lista[0]?.id || "gpt-5.4:free";
+    }
+  } catch {
+    estado.modelos = [
+      { id: "gpt-5.4:free", nome: "GPT-5.4", subProvedor: "UnoRouter", contexto: "1.1M", descricao: "Fallback local" }
+    ];
+  }
+  renderMenuModelos();
+}
+
+/* ========================= Status do servidor ========================= */
+
+async function carregarStatus() {
+  try {
+    const resposta = await fetch("/api/status");
+    if (!resposta.ok) throw new Error();
+    estado.status = await resposta.json();
+    $("status-dot").classList.add("online");
+    $("status-texto").textContent = estado.modelos.length
+      ? `${estado.modelos.length} modelos`
+      : "online";
+
+    const i = estado.status.integracoesEnv || {};
+    $("status-provedores").title = [
+      `Firebase: ${i.firebaseConfigurado ? "ativo" : "inativo"}`,
+      `UnoRouter: ${i.unoRouterConfigurado ? "ativo" : "inativo"}`,
+      `Gemini Live: ${i.geminiLiveConfigurado ? "ativo" : "inativo"}`
+    ].join(" · ");
+  } catch {
+    $("status-dot").classList.remove("online");
+    $("status-texto").textContent = "offline";
+  }
+  renderConfiguracoes();
+}
+
+/* ========================= Views ========================= */
+
+function atualizarNav() {
+  document.querySelectorAll(".nav-item[data-view]").forEach((botao) => {
+    botao.classList.toggle("active", botao.dataset.view === estado.view);
+  });
+}
+
+function atualizarVisibilidade() {
+  const emConfig = estado.view === "settings";
+  const emEstudos = estado.view === "estudos";
+  const conversa = conversaAtual();
+  const temConversa = Boolean(conversa && conversa.mensagens.length);
+  const vozAberta = !$("voice-overlay").hidden;
+
+  for (const view of ["chat", "sports", "agro", "estudos", "settings"]) {
+    const secao = $(`view-${view}`);
+    if (!secao) continue;
+    const ativa = view === estado.view;
+    secao.hidden = !ativa || (view !== "settings" && view !== "estudos" && temConversa);
+  }
+
+  $("feed").hidden = emConfig || emEstudos || !temConversa;
+  $("composer").hidden = emConfig || emEstudos || vozAberta;
+
+  const rotulos = {
+    chat: ["#i-chat", "Chat", "Pergunte qualquer coisa"],
+    sports: ["#i-trofeu", "VarzIA", "Pergunte sobre jogos, tabelas e análise"],
+    agro: ["#i-folha", "Agro", "Pergunte sobre clima, solo e campo"],
+    estudos: ["#i-livro", "Estudos", ""],
+    settings: ["#i-config", "Configurações", ""]
+  };
+  const [icone, rotulo, placeholder] = rotulos[estado.view] || rotulos.chat;
+  $("composer-mode").querySelector("use").setAttribute("href", icone);
+  $("composer-mode-texto").textContent = rotulo;
+  $("input-prompt").placeholder = placeholder;
+}
+
+function mudarView(view) {
+  if (view === "voice") {
+    abrirVoz();
+    return;
+  }
+  if (estado.gerando) pararGeracao();
+  estado.view = view;
+  atualizarNav();
+
+  if (view !== "settings") {
+    estado.conversaAtualId = null;
+    $("feed-inner").innerHTML = "";
+    renderHistorico($("input-busca").value);
+    if (view === "sports") carregarEspn();
+    if (view === "agro" && !estado.agro) carregarAgro($("input-cidade").value);
+    if (view === "estudos") renderCardEstudos();
+  } else {
+    renderConfiguracoes();
+  }
+
+  atualizarVisibilidade();
+  fecharSidebarMobile();
+  if (view === "chat" || view === "sports" || view === "agro") {
+    $("input-prompt").focus();
+  }
+}
+
+/* ========================= VarzIA (ESPN) ========================= */
+
+function renderLigas() {
+  $("varzia-ligas").innerHTML = LIGAS.map(
+    (l) =>
+      `<button type="button" class="league-tab ${l.liga === estado.liga ? "active" : ""}" data-liga="${l.liga}" role="tab">${escaparHtml(l.nome)}</button>`
+  ).join("");
+}
+
+async function carregarEspn(forcar = false) {
+  const liga = LIGAS.find((l) => l.liga === estado.liga) || LIGAS[0];
+  renderLigas();
+  const grade = $("varzia-jogos");
+
+  if (!forcar && estado.espnCache[liga.liga]) {
+    renderJogos(estado.espnCache[liga.liga]);
+    return;
+  }
+
+  grade.innerHTML = `<p class="empty-note">Carregando ${escaparHtml(liga.nome)} na ESPN…</p>`;
+  try {
+    const dados = await buscarPlacarLiga({ esporte: "soccer", liga: liga.liga });
+    const pacote = {
+      ...dados,
+      ligaNome: dados.ligaNome || liga.nome,
+      atualizadoEm: new Date()
+    };
+    estado.espnCache[liga.liga] = pacote;
+    renderJogos(pacote);
+  } catch (erro) {
+    grade.innerHTML = `<p class="empty-note">Não foi possível carregar os jogos agora. ${escaparHtml(erro?.message || "")}</p>`;
+  }
+}
+
+function renderJogos(pacote) {
+  const eventos = pacote.eventos || [];
+  const aoVivo = eventos.filter((e) => e.status?.type?.state === "in").length;
+  const encerrados = eventos.filter((e) => e.status?.type?.state === "post").length;
+
+  $("kpi-jogos").textContent = String(eventos.length);
+  $("kpi-ao-vivo").textContent = String(aoVivo);
+  $("kpi-encerrados").textContent = String(encerrados);
+  $("kpi-liga").textContent = pacote.ligaNome || "—";
+  $("varzia-subtitulo").textContent = `${pacote.ligaNome || "ESPN"} · atualizado às ${pacote.atualizadoEm.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+
+  if (!eventos.length) {
+    $("varzia-jogos").innerHTML = `<p class="empty-note">Nenhum jogo na janela atual desta liga.</p>`;
+    return;
+  }
+
+  estado.eventosEspn = {};
+  const cards = eventos.slice(0, 12).map((evento) => {
+    const comp = evento.competitions?.[0] || {};
+    const competidores = comp.competitors || [];
+    const casa = competidores.find((t) => t.homeAway === "home") || competidores[0] || {};
+    const fora = competidores.find((t) => t.homeAway === "away") || competidores[1] || {};
+    const statusJogo = evento.status?.type?.state;
+    const aoVivoAgora = statusJogo === "in";
+
+    estado.eventosEspn[evento.id] = {
+      Casa: casa.team?.displayName || "Mandante",
+      Fora: fora.team?.displayName || "Visitante",
+      liga: pacote.ligaNome || "",
+      ligaId: estado.liga
+    };
+
+    const statusTexto = aoVivoAgora
+      ? evento.status?.type?.shortDetail || evento.status?.displayClock || "AO VIVO"
+      : statusJogo === "post"
+        ? "Encerrado"
+        : formatarDataHoraBrasil(evento.date);
+
+    const logoCasa = casa.team?.logo || casa.team?.logos?.[0]?.href || "";
+    const logoFora = fora.team?.logo || fora.team?.logos?.[0]?.href || "";
+    const nomeCasa = casa.team?.displayName || "Mandante";
+    const nomeFora = fora.team?.displayName || "Visitante";
+
+    return `<article class="game-card" data-evento="${escaparHtml(evento.id)}">
+      <button type="button" class="game-main" data-escalacao="${escaparHtml(evento.id)}" aria-label="Ver escalação de ${escaparHtml(nomeCasa)} contra ${escaparHtml(nomeFora)}">
+        <span class="game-status ${aoVivoAgora ? "live" : ""}">
+          ${aoVivoAgora ? '<i class="pulse"></i>' : ""}
+          ${escaparHtml(statusTexto)}
+        </span>
+        <span class="game-teams">
+          <span class="team-row">
+            ${logoCasa ? `<img src="${escaparHtml(logoCasa)}" alt="" loading="lazy" onerror="this.style.display='none'" />` : ""}
+            <span class="team-name">${escaparHtml(nomeCasa)}</span>
+            <span class="team-score">${escaparHtml(casa.score ?? "-")}</span>
+          </span>
+          <span class="team-row">
+            ${logoFora ? `<img src="${escaparHtml(logoFora)}" alt="" loading="lazy" onerror="this.style.display='none'" />` : ""}
+            <span class="team-name">${escaparHtml(nomeFora)}</span>
+            <span class="team-score">${escaparHtml(fora.score ?? "-")}</span>
+          </span>
+        </span>
+      </button>
+      <span class="game-meta">
+        <span>${escaparHtml(comp.venue?.fullName || pacote.ligaNome || "")}</span>
+        <button type="button" class="ask-varzia" data-pergunta-evento="${escaparHtml(evento.id)}">Escalação · Perguntar →</button>
+      </span>
+    </article>`;
+  });
+
+  $("varzia-jogos").innerHTML = cards.join("");
+}
+
+/* ---------------- Escalação 2D (estilo transmissão) ---------------- */
+
+const GRUPOS_POSICAO = {
+  G: "GOL",
+  GK: "GOL",
+  D: "DEF",
+  DF: "DEF",
+  M: "MEI",
+  MF: "MEI",
+  F: "ATA",
+  FW: "ATA"
+};
+
+function linhasDaFormacao(formacao) {
+  const linhas = String(formacao || "")
+    .split(/[^\d]+/)
+    .map(Number)
+    .filter((n) => n > 0);
+  const soma = linhas.reduce((total, n) => total + n, 0);
+  if (linhas.length >= 2 && soma >= 9 && soma <= 10) return linhas;
+  return [4, 4, 2];
+}
+
+function posicoesFormacao(formacao, titulares) {
+  const lista = [...(titulares || [])];
+  const goleiro = lista.find((j) => (GRUPOS_POSICAO[j.posicao] || "") === "GOL") || lista[0];
+  const restantes = lista.filter((j) => j !== goleiro);
+  const linhas = linhasDaFormacao(formacao);
+  const posicionados = [];
+
+  if (goleiro) posicionados.push({ ...goleiro, x: 50, y: 90 });
+
+  let cursor = 0;
+  linhas.forEach((quantidade, indiceLinha) => {
+    const y = linhas.length > 1 ? 76 - (indiceLinha * 58) / (linhas.length - 1) : 48;
+    const daLinha = restantes.slice(cursor, cursor + quantidade);
+    cursor += quantidade;
+    daLinha.forEach((jogador, indice) => {
+      posicionados.push({
+        ...jogador,
+        x: ((indice + 1) / (daLinha.length + 1)) * 100,
+        y
+      });
+    });
+  });
+
+  restantes.slice(cursor).forEach((jogador, indice) => {
+    posicionados.push({ ...jogador, x: 30 + indice * 18, y: 12 });
+  });
+
+  return posicionados;
+}
+
+function sobrenome(nome) {
+  const partes = String(nome || "").trim().split(/\s+/);
+  return partes.length > 1 ? partes[partes.length - 1] : partes[0] || "—";
+}
+
+function renderEscalacao() {
+  const atual = estado.escalacaoAtual;
+  if (!atual) return;
+  const { dados, timeIndice } = atual;
+  const equipe = dados.equipes[timeIndice] || dados.equipes[0];
+  if (!equipe) return;
+
+  $("varzia-escalacao").hidden = false;
+  $("escalacao-titulo").textContent = dados.equipes.map((eq) => eq.nome).join(" x ");
+
+  $("escalacao-times").innerHTML = dados.equipes
+    .map(
+      (eq, indice) =>
+        `<button type="button" class="team-tab ${indice === timeIndice ? "active" : ""}" data-time="${indice}" role="tab" aria-selected="${indice === timeIndice}">${escaparHtml(eq.sigla || eq.nome)}</button>`
+    )
+    .join("");
+
+  const jogadores = posicoesFormacao(equipe.formacao, equipe.titulares);
+  $("campo-jogadores").innerHTML =
+    jogadores
+      .map(
+        (jogador, indice) => `<div class="jogador" style="left:${jogador.x.toFixed(1)}%;top:${jogador.y.toFixed(1)}%;animation-delay:${(indice * 0.035).toFixed(2)}s">
+          <span class="jogador-numero">${escaparHtml(jogador.camisa || "—")}</span>
+          <span class="jogador-nome" title="${escaparHtml(jogador.nome)}">${escaparHtml(sobrenome(jogador.nome))}${jogador.capitao ? " (C)" : ""}</span>
+          <span class="jogador-pos">${escaparHtml(jogador.posicao || "—")}</span>
+        </div>`
+      )
+      .join("") || `<p class="empty-note">Sem titulares publicados para este jogo.</p>`;
+
+  const reservas = (equipe.reservas || [])
+    .map(
+      (jogador) =>
+        `<li>${escaparHtml(jogador.camisa ? `${jogador.camisa} · ` : "")}${escaparHtml(jogador.nome)}${jogador.posicao ? ` <em>(${escaparHtml(jogador.posicao)})</em>` : ""}</li>`
+    )
+    .join("");
+
+  $("escalacao-info").innerHTML = `
+    <h3>${escaparHtml(equipe.nome)}</h3>
+    <div class="meta-linha"><span>Formação</span><strong>${escaparHtml(equipe.formacao || "—")}</strong></div>
+    <div class="meta-linha"><span>Técnico</span><strong>${escaparHtml(equipe.tecnico || "—")}</strong></div>
+    ${dados.estadio ? `<div class="meta-linha"><span>Estádio</span><strong>${escaparHtml(dados.estadio)}</strong></div>` : ""}
+    <div class="meta-linha"><span>Reservas</span><strong>${(equipe.reservas || []).length}</strong></div>
+    ${reservas ? `<ul class="lineup-reservas">${reservas}</ul>` : ""}
+    <button type="button" class="ghost-btn" data-analisar-escalacao="1">
+      <svg class="ico"><use href="#i-spark" /></svg>
+      Analisar escalação com a IA
+    </button>`;
+}
+
+async function abrirEscalacao(eventId) {
+  const jogo = estado.eventosEspn[eventId];
+  if (!jogo) return;
+
+  const painel = $("varzia-escalacao");
+  painel.hidden = false;
+  $("escalacao-titulo").textContent = `${jogo.Casa} x ${jogo.Fora}`;
+  $("campo-jogadores").innerHTML = `<p class="empty-note">Buscando escalação na ESPN…</p>`;
+  $("escalacao-info").innerHTML = "";
+  painel.scrollIntoView({ behavior: "smooth", block: "start" });
 
   try {
-    const dadosChuva = await buscarPluviometriaOpenMeteo({
-      latitude: forcarCidade ? undefined : propPrincipal.latitude,
-      longitude: forcarCidade ? undefined : propPrincipal.longitude,
-      cidade: forcarCidade || propPrincipal.cidade || ""
-    });
-    estadoAgro.pluviometriaAtual = dadosChuva;
-
-    const elStatPluv = document.getElementById("agro-stat-pluviometro");
-    if (elStatPluv) {
-      elStatPluv.textContent = `Hoje: ${dadosChuva.chuvaHojeMm} mm • 7d: ${dadosChuva.acumuladoUltimos7DiasMm} mm`;
-    }
-    const elKpiRain = document.getElementById("agro-kpi-rain");
-    if (elKpiRain) {
-      elKpiRain.textContent = `${dadosChuva.chuvaHojeMm} / ${dadosChuva.acumuladoUltimos7DiasMm} mm`;
-    }
-    if (agroToolbarRain) {
-      agroToolbarRain.textContent = `Chuva (${dadosChuva.localizacao.nome}): ${dadosChuva.chuvaHojeMm} mm hoje • ${dadosChuva.acumuladoUltimos7DiasMm} mm (7d)`;
-    }
-
-    renderizarPainelClimaticoAgro(dadosChuva);
-    return dadosChuva;
+    const dados =
+      estado.escalacaoCache[eventId] ||
+      (await buscarEscalacaoPartida({ esporte: "soccer", liga: jogo.ligaId || estado.liga, eventId }));
+    estado.escalacaoCache[eventId] = dados;
+    estado.escalacaoAtual = { eventId, dados, timeIndice: 0 };
+    renderEscalacao();
   } catch (erro) {
-    console.warn("Falha ao consultar Open-Meteo:", erro);
+    $("campo-jogadores").innerHTML = `<p class="empty-note">A ESPN não retornou a escalação deste jogo. ${escaparHtml(erro?.message || "")}</p>`;
+    toast("Não foi possível carregar a escalação.");
+  }
+}
+
+function escalacaoEmMarkdown() {
+  const atual = estado.escalacaoAtual;
+  if (!atual) return "";
+  const { dados, timeIndice } = atual;
+  const equipe = dados.equipes[timeIndice] || dados.equipes[0];
+  if (!equipe) return "";
+
+  const titulares = (equipe.titulares || []).map(
+    (j) => `| ${j.posicao || "—"} | ${j.camisa || "—"} | ${j.nome}${j.capitao ? " (C)" : ""} |`
+  );
+  const reservas = (equipe.reservas || []).map((j) => `- ${j.camisa ? `${j.camisa} · ` : ""}${j.nome}${j.posicao ? ` (${j.posicao})` : ""}`);
+
+  return [
+    `## ${dados.equipes.map((eq) => eq.nome).join(" x ")}`,
+    "",
+    `**${equipe.nome}** · Formação **${equipe.formacao || "—"}** · Técnico: ${equipe.tecnico || "—"}${dados.estadio ? ` · ${dados.estadio}` : ""}`,
+    "",
+    "| Pos | Nº | Jogador |",
+    "| --- | --- | --- |",
+    ...titulares,
+    "",
+    reservas.length ? `**Banco:**\n${reservas.join("\n")}` : "_Banco não divulgado._"
+  ].join("\n");
+}
+
+async function copiarEscalacao() {
+  const markdown = escalacaoEmMarkdown();
+  if (!markdown) {
+    toast("Abra uma escalação primeiro.");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(markdown);
+    toast("Escalação copiada em markdown.");
+  } catch {
+    toast("Não foi possível copiar automaticamente.");
+  }
+}
+
+/* ========================= Agro (Open-Meteo) ========================= */
+
+async function carregarAgro(cidade) {
+  const alvo = String(cidade || "Cascavel, PR").trim() || "Cascavel, PR";
+  $("agro-chart").innerHTML = `<p class="empty-note">Consultando Open-Meteo para ${escaparHtml(alvo)}…</p>`;
+  try {
+    const dados = await buscarPluviometriaOpenMeteo({ cidade: alvo });
+    estado.agro = dados;
+    renderAgro(dados);
+  } catch (erro) {
+    $("agro-chart").innerHTML = `<p class="empty-note">Não foi possível consultar o clima agora. ${escaparHtml(erro?.message || "")}</p>`;
+    toast("Falha ao consultar o Open-Meteo.");
+  }
+}
+
+const CHAVES_AGRO = {
+  maquinas: "willian_agro_maquinas",
+  talhoes: "willian_agro_talhoes",
+  estoque: "willian_agro_estoque",
+  chuva: "willian_agro_chuva"
+};
+
+const FERRAMENTAS_AGRO = {
+  pulverizacao: { titulo: "Pulverização", eyebrow: "Defensivos e calda" },
+  plantio: { titulo: "Plantio", eyebrow: "Sementes e população" },
+  revisoes: { titulo: "Revisões", eyebrow: "Horímetro e manutenção" },
+  diesel: { titulo: "Diesel", eyebrow: "Consumo e abastecimento" },
+  gerenciador: { titulo: "Gerenciador de talhões", eyebrow: "Área e estágios" },
+  estoque: { titulo: "Estoque de insumos", eyebrow: "Fertilizantes, sementes e mais" },
+  pluviometro: { titulo: "Pluviômetro", eyebrow: "Leituras do campo" },
+  porcentagem: { titulo: "Porcentagem", eyebrow: "Cálculo rápido" },
+  manuais: { titulo: "Manuais", eyebrow: "Guias e checklists" }
+};
+
+const TIPOS_MAQUINA = [
+  { valor: "Trator", horimetro: 1200, ultima: 1000, intervalo: 250 },
+  { valor: "Pulverizador", horimetro: 800, ultima: 600, intervalo: 200 },
+  { valor: "Colheitadeira", horimetro: 3500, ultima: 3200, intervalo: 300 },
+  { valor: "Caminhão", horimetro: 90000, ultima: 85000, intervalo: 10000 }
+];
+
+const CATEGORIAS_ESTOQUE = ["Fertilizante", "Semente", "Defensivo", "Diesel", "Outros"];
+const UNIDADES_ESTOQUE = ["kg", "L", "t", "sc", "un"];
+
+function lerAgro(chave, padrao) {
+  try {
+    const bruto = JSON.parse(localStorage.getItem(chave) || "null");
+    return bruto ?? padrao;
+  } catch {
+    return padrao;
+  }
+}
+
+function salvarAgro(chave, valor) {
+  try {
+    localStorage.setItem(chave, JSON.stringify(valor));
+  } catch {
+    toast("Não foi possível salvar os dados no navegador.");
+  }
+}
+
+function numeroCampo(valor, padrao = 0) {
+  const n = Number(String(valor ?? "").replace(",", "."));
+  return Number.isFinite(n) ? n : padrao;
+}
+
+const numeroBr = (valor, casas = 1) =>
+  (Number(valor) || 0).toLocaleString("pt-BR", { maximumFractionDigits: casas });
+
+const moedaBr = (valor) =>
+  (Number(valor) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+function dataHojeIso() {
+  const agora = new Date();
+  return new Date(agora.getTime() - agora.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+function formatarDataCurta(iso) {
+  return String(iso || "").slice(0, 10).split("-").reverse().join("/");
+}
+
+function renderAgro(dados) {
+  const solo =
+    dados.umidadeSoloSuperficial === null || dados.umidadeSoloSuperficial === undefined
+      ? "—"
+      : `${(dados.umidadeSoloSuperficial * 100).toFixed(0)}%`;
+  const atual = dados.atual || {};
+  $("agro-chuva-hoje").textContent = `${dados.chuvaHojeMm} mm`;
+  $("agro-chuva-7").textContent = `${dados.acumuladoUltimos7DiasMm} mm`;
+  $("agro-previsao").textContent = `${dados.previsaoProximos7DiasMm} mm`;
+  $("agro-solo").textContent = solo;
+  $("agro-local").textContent = dados.localizacao?.nome || "—";
+  $("agro-subtitulo").textContent = `Fonte Open-Meteo (sem chave) · ${dados.localizacao?.nome || ""}`;
+
+  $("agro-temp").textContent =
+    atual.temperaturaC === null || atual.temperaturaC === undefined
+      ? "—"
+      : `${numeroBr(atual.temperaturaC, 0)}°C`;
+  $("agro-condicao").textContent = atual.descricao || "—";
+  $("agro-tempo-local").textContent = dados.localizacao?.nome || "—";
+  $("agro-umidade").textContent =
+    atual.umidadePct === null || atual.umidadePct === undefined ? "—" : `${numeroBr(atual.umidadePct, 0)}%`;
+  $("agro-vento").textContent =
+    atual.ventoKmh === null || atual.ventoKmh === undefined ? "—" : `${numeroBr(atual.ventoKmh, 0)} km/h`;
+  $("agro-chuva-agora").textContent = `${numeroBr(atual.chuvaMm ?? 0, 1)} mm`;
+  $("agro-solo-hero").textContent = solo;
+
+  const dias = dados.historicoDiario || [];
+  const maior = Math.max(5, ...dias.map((d) => Number(d.chuvaMm) || 0));
+  $("agro-chart").innerHTML = dias
+    .map((dia) => {
+      const valor = Number(dia.chuvaMm) || 0;
+      const altura = Math.max(2, Math.round((valor / maior) * 122));
+      const dataCurta = String(dia.data || "").slice(5).split("-").reverse().join("/");
+      return `<div class="bar-slot" title="${escaparHtml(`${dataCurta}: ${valor} mm · ${dia.tempMin ?? "?"}°C a ${dia.tempMax ?? "?"}°C`)}">
+        <span class="bar-value">${valor > 0 ? valor : ""}</span>
+        <div class="bar ${dia.periodo}" style="height:${altura}px"></div>
+      </div>`;
+    })
+    .join("");
+
+  if (estado.agroFerramenta && !$("agro-ferramenta").hidden) atualizarFerramenta();
+}
+
+/* ---------- Ferramentas do Agro ---------- */
+
+function campoAgro({ chave, rotulo, valor = "", tipo = "number", passo = "any", sufixo = "", opcoes = null, dica = "" }) {
+  const id = `campo-agro-${chave}`;
+  const controle = opcoes
+    ? `<select id="${id}" data-campo="${chave}">${opcoes
+        .map(
+          (opcao) =>
+            `<option value="${escaparHtml(opcao)}" ${String(opcao) === String(valor) ? "selected" : ""}>${escaparHtml(opcao)}</option>`
+        )
+        .join("")}</select>`
+    : `<input type="${tipo}" id="${id}" data-campo="${chave}" value="${escaparHtml(valor)}"${
+        tipo === "number" ? ` step="${passo}" min="0"` : ' autocomplete="off" maxlength="60"'
+      } />`;
+  const nota = sufixo || dica;
+  return `<label class="agro-campo" for="${id}"><span>${escaparHtml(rotulo)}</span>${controle}${
+    nota ? `<small>${escaparHtml(nota)}</small>` : ""
+  }</label>`;
+}
+
+function lerCamposFerramenta() {
+  const valores = {};
+  document.querySelectorAll("#ferramenta-corpo [data-campo]").forEach((campo) => {
+    valores[campo.dataset.campo] = campo.value;
+  });
+  return valores;
+}
+
+function chipsResultado(itens) {
+  return itens
+    .filter(Boolean)
+    .map(
+      ([rotulo, valor, destaque]) =>
+        `<div class="res${destaque ? " destaque" : ""}"><span>${escaparHtml(rotulo)}</span><strong>${escaparHtml(
+          valor
+        )}</strong></div>`
+    )
+    .join("");
+}
+
+function definirAviso(texto, status = "") {
+  const caixa = $("ferramenta-aviso");
+  if (!caixa) return;
+  caixa.className = `agro-aviso${status ? ` ${status}` : ""}`;
+  caixa.textContent = texto;
+}
+
+function abrirFerramenta(chave) {
+  const meta = FERRAMENTAS_AGRO[chave];
+  if (!meta) return;
+  if (estado.agroFerramenta === chave && !$("agro-ferramenta").hidden) {
+    fecharFerramenta();
+    return;
+  }
+  estado.agroFerramenta = chave;
+  $("ferramenta-titulo").textContent = meta.titulo;
+  $("ferramenta-eyebrow").textContent = meta.eyebrow;
+  $("agro-ferramenta").hidden = false;
+  document.querySelectorAll(".agro-tile").forEach((tile) => {
+    const ativo = tile.dataset.ferramenta === chave;
+    tile.classList.toggle("active", ativo);
+    tile.setAttribute("aria-pressed", String(ativo));
+  });
+  renderizarFerramentaAtual();
+  $("agro-ferramenta").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function fecharFerramenta() {
+  estado.agroFerramenta = null;
+  $("agro-ferramenta").hidden = true;
+  $("ferramenta-corpo").innerHTML = "";
+  document.querySelectorAll(".agro-tile").forEach((tile) => {
+    tile.classList.remove("active");
+    tile.setAttribute("aria-pressed", "false");
+  });
+}
+
+function renderizarFerramentaAtual() {
+  const chave = estado.agroFerramenta;
+  if (!chave) return;
+  $("ferramenta-corpo").innerHTML = formularioDaFerramenta(chave);
+  atualizarFerramenta();
+}
+
+function formularioDaFerramenta(chave) {
+  if (chave === "pulverizacao") {
+    return `<div class="agro-form">
+      ${campoAgro({ chave: "area", rotulo: "Área", valor: 10, sufixo: "hectares" })}
+      ${campoAgro({ chave: "dose", rotulo: "Dose do produto", valor: 2, sufixo: "L ou kg por hectare" })}
+      ${campoAgro({ chave: "calda", rotulo: "Volume de calda", valor: 150, sufixo: "litros por hectare" })}
+      ${campoAgro({ chave: "tanque", rotulo: "Capacidade do tanque", valor: 600, sufixo: "litros" })}
+      ${campoAgro({ chave: "preco", rotulo: "Preço do produto", valor: 38, passo: "0.01", sufixo: "R$ por litro/kg" })}
+      ${campoAgro({ chave: "aplicacoes", rotulo: "Nº de aplicações", valor: 1, passo: "1", sufixo: "no ciclo" })}
+    </div>
+    <div class="agro-resultado" id="ferramenta-resultado"></div>
+    <div id="ferramenta-aviso"></div>`;
+  }
+
+  if (chave === "plantio") {
+    return `<div class="agro-form">
+      ${campoAgro({ chave: "area", rotulo: "Área", valor: 10, sufixo: "hectares" })}
+      ${campoAgro({ chave: "populacao", rotulo: "População desejada", valor: 320, sufixo: "mil plantas por hectare" })}
+      ${campoAgro({ chave: "germinacao", rotulo: "Germinação", valor: 90, sufixo: "% do lote" })}
+      ${campoAgro({ chave: "pureza", rotulo: "Pureza", valor: 98, sufixo: "% do lote" })}
+      ${campoAgro({ chave: "pms", rotulo: "PMS", valor: 180, sufixo: "peso de mil sementes (g)" })}
+      ${campoAgro({ chave: "preco", rotulo: "Preço da semente", valor: 12, passo: "0.01", sufixo: "R$ por kg" })}
+    </div>
+    <div class="agro-resultado" id="ferramenta-resultado"></div>
+    <div id="ferramenta-aviso"></div>`;
+  }
+
+  if (chave === "revisoes") {
+    const mapa = maquinasAgro();
+    if (!mapa[estado.agroRevisaoTipo]) estado.agroRevisaoTipo = "Trator";
+    const maquina = mapa[estado.agroRevisaoTipo];
+    return `<div class="agro-form">
+      ${campoAgro({ chave: "tipo", rotulo: "Máquina", valor: estado.agroRevisaoTipo, tipo: "select", opcoes: TIPOS_MAQUINA.map((t) => t.valor) })}
+      ${campoAgro({ chave: "horimetro", rotulo: "Horímetro atual", valor: maquina.horimetro, sufixo: "horas" })}
+      ${campoAgro({ chave: "ultima", rotulo: "Última revisão", valor: maquina.ultima, sufixo: "horas" })}
+      ${campoAgro({ chave: "intervalo", rotulo: "Intervalo de revisão", valor: maquina.intervalo, sufixo: "horas" })}
+    </div>
+    <div class="agro-resultado" id="ferramenta-resultado"></div>
+    <div id="ferramenta-aviso"></div>
+    <div class="agro-botoes">
+      <button type="button" class="primary-btn" data-acao-ferramenta="registrar-revisao">Registrar revisão no horímetro atual</button>
+    </div>`;
+  }
+
+  if (chave === "diesel") {
+    return `<div class="agro-form">
+      ${campoAgro({ chave: "area", rotulo: "Área trabalhada", valor: 10, sufixo: "hectares" })}
+      ${campoAgro({ chave: "consumo", rotulo: "Consumo", valor: 8, sufixo: "litros por hectare" })}
+      ${campoAgro({ chave: "preco", rotulo: "Preço do diesel", valor: 6.2, passo: "0.01", sufixo: "R$ por litro" })}
+      ${campoAgro({ chave: "tanque", rotulo: "Tanque da máquina", valor: 180, sufixo: "litros" })}
+    </div>
+    <div class="agro-resultado" id="ferramenta-resultado"></div>
+    <div id="ferramenta-aviso"></div>`;
+  }
+
+  if (chave === "gerenciador") {
+    return `<div class="agro-form">
+      ${campoAgro({ chave: "nome", rotulo: "Talhão", tipo: "text", valor: "", dica: "Ex.: Talhão Norte" })}
+      ${campoAgro({ chave: "area", rotulo: "Área", valor: 50, sufixo: "hectares" })}
+      ${campoAgro({ chave: "cultura", rotulo: "Cultura", valor: "Soja", tipo: "select", opcoes: ["Soja", "Milho", "Trigo", "Feijão", "Pastagem", "Outro"] })}
+      ${campoAgro({ chave: "estagio", rotulo: "Estágio", valor: "Desenvolvimento", tipo: "select", opcoes: ["Preparo", "Plantio", "Desenvolvimento", "Floração", "Colheita", "Pousio"] })}
+    </div>
+    <div class="agro-botoes">
+      <button type="button" class="primary-btn" data-acao-ferramenta="add-talhao">Adicionar talhão</button>
+    </div>
+    <div class="agro-resultado" id="ferramenta-resultado"></div>
+    <div id="ferramenta-lista"></div>`;
+  }
+
+  if (chave === "estoque") {
+    return `<div class="agro-form">
+      ${campoAgro({ chave: "nome", rotulo: "Insumo", tipo: "text", valor: "", dica: "Ex.: Ureia 45%" })}
+      ${campoAgro({ chave: "categoria", rotulo: "Categoria", valor: "Fertilizante", tipo: "select", opcoes: CATEGORIAS_ESTOQUE })}
+      ${campoAgro({ chave: "quantidade", rotulo: "Quantidade", valor: 1000, sufixo: "saldo atual" })}
+      ${campoAgro({ chave: "unidade", rotulo: "Unidade", valor: "kg", tipo: "select", opcoes: UNIDADES_ESTOQUE })}
+      ${campoAgro({ chave: "minimo", rotulo: "Estoque mínimo", valor: 200, sufixo: "alerta de reposição" })}
+      ${campoAgro({ chave: "preco", rotulo: "Preço unitário", valor: 2.4, passo: "0.01", sufixo: "R$ por unidade" })}
+    </div>
+    <div class="agro-botoes">
+      <button type="button" class="primary-btn" data-acao-ferramenta="add-estoque">Adicionar ao estoque</button>
+    </div>
+    <div class="agro-resultado" id="ferramenta-resultado"></div>
+    <div id="ferramenta-lista"></div>`;
+  }
+
+  if (chave === "pluviometro") {
+    return `<div class="agro-form">
+      ${campoAgro({ chave: "data", rotulo: "Data da leitura", valor: dataHojeIso(), tipo: "date" })}
+      ${campoAgro({ chave: "mm", rotulo: "Chuva medida", valor: 0, sufixo: "milímetros" })}
+      ${campoAgro({ chave: "obs", rotulo: "Observação", tipo: "text", valor: "", dica: "Opcional" })}
+    </div>
+    <div class="agro-botoes">
+      <button type="button" class="primary-btn" data-acao-ferramenta="add-chuva">Registrar leitura</button>
+    </div>
+    <div class="agro-resultado" id="ferramenta-resultado"></div>
+    <div id="ferramenta-aviso"></div>
+    <div id="ferramenta-lista"></div>`;
+  }
+
+  if (chave === "porcentagem") {
+    return `<div class="agro-form">
+      ${campoAgro({ chave: "base", rotulo: "Valor base", valor: 1000, sufixo: "quantidade, preço ou área" })}
+      ${campoAgro({ chave: "percentual", rotulo: "Percentual", valor: 15, sufixo: "%" })}
+      ${campoAgro({ chave: "modo", rotulo: "Operação", valor: "% do valor", tipo: "select", opcoes: ["% do valor", "Acréscimo", "Desconto"] })}
+    </div>
+    <div class="agro-resultado" id="ferramenta-resultado"></div>
+    <div id="ferramenta-aviso"></div>`;
+  }
+
+  return `<div class="agro-manuais">
+    <details open>
+      <summary>Calibração do pulverizador</summary>
+      <div class="manual-corpo">
+        <p>Confira a vazão dos bicos antes de calcular a dose da lavoura.</p>
+        <ul>
+          <li>Marque 50 m no talhão e cronometre o tempo na marcha de trabalho.</li>
+          <li>Colete a vazão de três bicos por um minuto e faça a média em L/min.</li>
+          <li>Use: L/ha = (vazão média × 600) ÷ (velocidade em km/h × espaçamento entre bicos em m).</li>
+          <li>Troque bicos com desgaste acima de 10% e recalibre após qualquer mudança de pressão.</li>
+        </ul>
+      </div>
+    </details>
+    <details>
+      <summary>Regulagem da plantadeira</summary>
+      <div class="manual-corpo">
+        <ul>
+          <li>Ajuste a profundidade entre 3 e 5 cm conforme a umidade do solo.</li>
+          <li>Confira discos, dosadores e a pressão das linhas antes de abrir o talhão.</li>
+          <li>Faça um teste de 50 m e conte as plantas para conferir a população por hectare.</li>
+          <li>Mantenha a velocidade constante: variações mudam o espaçamento entre sementes.</li>
+        </ul>
+      </div>
+    </details>
+    <details>
+      <summary>Checklist de colheita</summary>
+      <div class="manual-corpo">
+        <ul>
+          <li>Meça a umidade dos grãos e colha na faixa recomendada para a cultura.</li>
+          <li>Regule o ventilador e a abertura de peneiras; perdas na plataforma devem ficar abaixo de 1%.</li>
+          <li>Verifique facas, dedos e correias antes de iniciar o turno.</li>
+          <li>Limpe o tanque graneleiro e confira o funcionamento das luzes e alarmes.</li>
+        </ul>
+      </div>
+    </details>
+    <details>
+      <summary>Segurança com defensivos</summary>
+      <div class="manual-corpo">
+        <ul>
+          <li>Use EPI completo: luvas, máscara, viseira, avental e botas.</li>
+          <li>Aplique com vento entre 3 e 15 km/h, temperatura amena e sem previsão de chuva imediata.</li>
+          <li>Faça a tríplice lavagem das embalagens e devolva nos pontos de coleta.</li>
+          <li>Respeite o período de reentrada e o intervalo de segurança da bula.</li>
+        </ul>
+      </div>
+    </details>
+    <details>
+      <summary>Gestão de estoque de insumos</summary>
+      <div class="manual-corpo">
+        <ul>
+          <li>Registre toda entrada e saída com data, lote e responsável.</li>
+          <li>Defina estoque mínimo por insumo e use o alerta de reposição antes da falta.</li>
+          <li>Priorize a saída dos lotes mais antigos (FEFO) e acompanhe a validade.</li>
+          <li>Faça inventário mensal e mantenha fertilizantes e defensivos fora da umidade.</li>
+        </ul>
+      </div>
+    </details>
+  </div>`;
+}
+
+function atualizarFerramenta() {
+  const chave = estado.agroFerramenta;
+  if (!chave) return;
+  const valores = lerCamposFerramenta();
+  if (chave === "pulverizacao") atualizarPulverizacao(valores);
+  else if (chave === "plantio") atualizarPlantio(valores);
+  else if (chave === "revisoes") atualizarRevisoes(valores);
+  else if (chave === "diesel") atualizarDiesel(valores);
+  else if (chave === "gerenciador") atualizarGerenciador();
+  else if (chave === "estoque") atualizarEstoque();
+  else if (chave === "pluviometro") atualizarPluviometro();
+  else if (chave === "porcentagem") atualizarPorcentagem(valores);
+}
+
+function atualizarPulverizacao(valores) {
+  const area = numeroCampo(valores.area);
+  const dose = numeroCampo(valores.dose);
+  const calda = numeroCampo(valores.calda);
+  const tanque = numeroCampo(valores.tanque);
+  const preco = numeroCampo(valores.preco);
+  const aplicacoes = Math.max(1, numeroCampo(valores.aplicacoes, 1));
+
+  const produto = area * dose * aplicacoes;
+  const caldaTotal = area * calda * aplicacoes;
+  const tanques = tanque > 0 ? Math.ceil(caldaTotal / tanque) : 0;
+  const produtoTanque = calda > 0 ? (dose * tanque) / calda : 0;
+  const custo = produto * preco;
+
+  $("ferramenta-resultado").innerHTML = chipsResultado([
+    ["Produto total", `${numeroBr(produto, 2)} L/kg`],
+    ["Calda total", `${numeroBr(caldaTotal, 0)} L`],
+    ["Tanques", String(tanques)],
+    ["Produto por tanque", `${numeroBr(produtoTanque, 2)} L/kg`],
+    ["Custo do produto", moedaBr(custo), true]
+  ]);
+
+  const vento = Number(estado.agro?.atual?.ventoKmh);
+  const chuvaAgora = Number(estado.agro?.atual?.chuvaMm) || 0;
+  const previsao = Number(estado.agro?.previsaoProximos7DiasMm) || 0;
+  if (Number.isFinite(vento) && vento > 15) {
+    definirAviso(`Vento de ${numeroBr(vento, 0)} km/h: acima do limite seguro para pulverizar. Reagende.`, "evitar");
+  } else if (chuvaAgora >= 0.5) {
+    definirAviso(`Chuva agora (${numeroBr(chuvaAgora, 1)} mm): risco de lavagem do produto. Aguarde tempo firme.`, "evitar");
+  } else if (previsao > 40) {
+    definirAviso(`${numeroBr(previsao, 0)} mm previstos em 7 dias. Escolha uma janela de pelo menos 48 h sem chuva.`, "atencao");
+  } else if (Number.isFinite(vento)) {
+    definirAviso(`Vento de ${numeroBr(vento, 0)} km/h e ${numeroBr(chuvaAgora, 1)} mm agora: janela favorável para aplicar.`, "ok");
+  } else {
+    definirAviso("Consulte uma cidade no topo para cruzar a dose com o vento e a chuva atuais.", "");
+  }
+}
+
+function atualizarPlantio(valores) {
+  const area = numeroCampo(valores.area);
+  const populacao = numeroCampo(valores.populacao);
+  const germinacao = Math.min(100, Math.max(0, numeroCampo(valores.germinacao)));
+  const pureza = Math.min(100, Math.max(0, numeroCampo(valores.pureza)));
+  const pms = numeroCampo(valores.pms);
+  const preco = numeroCampo(valores.preco);
+
+  const fator = (germinacao / 100) * (pureza / 100);
+  const sementesHa = fator > 0 ? (populacao * 1000) / fator : 0;
+  const kgHa = (sementesHa * pms) / 1e6;
+  const totalKg = kgHa * area;
+  const custo = totalKg * preco;
+
+  $("ferramenta-resultado").innerHTML = chipsResultado([
+    ["Sementes por hectare", Math.round(sementesHa).toLocaleString("pt-BR")],
+    ["Sementes por m²", numeroBr(sementesHa / 10000, 1)],
+    ["kg por hectare", `${numeroBr(kgHa, 1)} kg`],
+    ["Total de sementes", `${numeroBr(totalKg, 1)} kg`],
+    ["Custo das sementes", moedaBr(custo), true]
+  ]);
+
+  if (fator <= 0) {
+    definirAviso("Informe germinação e pureza maiores que zero para calcular a população real.", "atencao");
+  } else {
+    definirAviso(
+      `Cálculo: ${numeroBr(populacao, 0)} mil plantas ÷ (${numeroBr(germinacao, 0)}% × ${numeroBr(
+        pureza,
+        0
+      )}%) × 1.000 = ${Math.round(sementesHa).toLocaleString("pt-BR")} sementes por hectare.`,
+      ""
+    );
+  }
+}
+
+function atualizarDiesel(valores) {
+  const area = numeroCampo(valores.area);
+  const consumo = numeroCampo(valores.consumo);
+  const preco = numeroCampo(valores.preco);
+  const tanque = numeroCampo(valores.tanque);
+
+  const litros = area * consumo;
+  const custo = litros * preco;
+  const abastecimentos = tanque > 0 ? Math.ceil(litros / tanque) : 0;
+  const custoHa = area > 0 ? custo / area : 0;
+
+  $("ferramenta-resultado").innerHTML = chipsResultado([
+    ["Diesel necessário", `${numeroBr(litros, 0)} L`],
+    ["Custo total", moedaBr(custo), true],
+    ["Abastecimentos", String(abastecimentos)],
+    ["Custo por hectare", moedaBr(custoHa)]
+  ]);
+  definirAviso(
+    `Consumo de ${numeroBr(consumo, 1)} L/ha em ${numeroBr(area, 1)} ha resulta em ${numeroBr(
+      litros,
+      0
+    )} L. Confira o preço do diesel na região antes de fechar o orçamento.`,
+    ""
+  );
+}
+
+function maquinasAgro() {
+  const salvo = lerAgro(CHAVES_AGRO.maquinas, {});
+  const mapa = {};
+  TIPOS_MAQUINA.forEach((tipo) => {
+    mapa[tipo.valor] = { horimetro: tipo.horimetro, ultima: tipo.ultima, intervalo: tipo.intervalo, ...(salvo[tipo.valor] || {}) };
+  });
+  return mapa;
+}
+
+function salvarRevisaoAtual() {
+  const valores = lerCamposFerramenta();
+  if (!valores.horimetro && !valores.ultima && !valores.intervalo) return;
+  const mapa = maquinasAgro();
+  mapa[estado.agroRevisaoTipo] = {
+    horimetro: numeroCampo(valores.horimetro),
+    ultima: numeroCampo(valores.ultima),
+    intervalo: Math.max(1, numeroCampo(valores.intervalo, 1))
+  };
+  salvarAgro(CHAVES_AGRO.maquinas, mapa);
+}
+
+function atualizarRevisoes(valores) {
+  const horimetro = numeroCampo(valores.horimetro);
+  const ultima = numeroCampo(valores.ultima);
+  const intervalo = Math.max(1, numeroCampo(valores.intervalo, 1));
+  const proxima = ultima + intervalo;
+  const restante = proxima - horimetro;
+
+  let status = "ok";
+  let texto = `Faltam ${numeroBr(restante, 0)} h para a próxima revisão.`;
+  if (restante <= 0) {
+    status = "evitar";
+    texto = `Revisão vencida há ${numeroBr(Math.abs(restante), 0)} h. Pare a máquina e faça a manutenção.`;
+  } else if (restante <= intervalo * 0.2) {
+    status = "atencao";
+    texto = `Revisão próxima: ${numeroBr(restante, 0)} h restantes. Agende a oficina.`;
+  }
+
+  $("ferramenta-resultado").innerHTML = chipsResultado([
+    ["Máquina", estado.agroRevisaoTipo],
+    ["Próxima revisão", `${numeroBr(proxima, 0)} h`],
+    ["Horas restantes", `${numeroBr(restante, 0)} h`, true],
+    ["Intervalo", `${numeroBr(intervalo, 0)} h`]
+  ]);
+  definirAviso(texto, status);
+}
+
+function atualizarGerenciador() {
+  const talhoes = lerAgro(CHAVES_AGRO.talhoes, []).filter(Boolean);
+  const total = talhoes.reduce((soma, talhao) => soma + (Number(talhao.area) || 0), 0);
+  const porCultura = new Map();
+  talhoes.forEach((talhao) => {
+    const cultura = talhao.cultura || "Outro";
+    const atual = porCultura.get(cultura) || { area: 0, talhoes: 0 };
+    atual.area += Number(talhao.area) || 0;
+    atual.talhoes += 1;
+    porCultura.set(cultura, atual);
+  });
+
+  $("ferramenta-resultado").innerHTML = chipsResultado([
+    ["Talhões", String(talhoes.length)],
+    ["Área total", `${numeroBr(total, 1)} ha`, true],
+    ["Culturas", String(porCultura.size)]
+  ]);
+
+  const lista = $("ferramenta-lista");
+  if (!lista) return;
+  if (!talhoes.length) {
+    lista.innerHTML = `<p class="agro-vazio">Nenhum talhão cadastrado. Preencha acima e adicione o primeiro.</p>`;
+    return;
+  }
+
+  const linhas = [...porCultura.entries()]
+    .map(
+      ([cultura, dados]) =>
+        `<tr><td>${escaparHtml(cultura)}</td><td>${dados.talhoes}</td><td>${numeroBr(dados.area, 1)} ha</td></tr>`
+    )
+    .join("");
+
+  lista.innerHTML = `<div class="agro-lista">${talhoes
+    .map(
+      (talhao) => `<div class="agro-item">
+        <div class="cresce">
+          <strong>${escaparHtml(talhao.nome)}</strong>
+          <span>${escaparHtml(talhao.cultura)} · ${escaparHtml(talhao.estagio)} · ${numeroBr(talhao.area, 1)} ha</span>
+        </div>
+        <button type="button" data-acao-ferramenta="remover-talhao" data-id="${escaparHtml(talhao.id)}" aria-label="Remover ${escaparHtml(
+          talhao.nome
+        )}"><svg class="ico"><use href="#i-lixeira" /></svg></button>
+      </div>`
+    )
+    .join("")}</div>
+    <table class="agro-mini-tabela">
+      <thead><tr><th>Cultura</th><th>Talhões</th><th>Área</th></tr></thead>
+      <tbody>${linhas}</tbody>
+    </table>`;
+}
+
+function atualizarEstoque() {
+  const itens = lerAgro(CHAVES_AGRO.estoque, []).filter(Boolean);
+  const valorTotal = itens.reduce((soma, item) => soma + (Number(item.quantidade) || 0) * (Number(item.preco) || 0), 0);
+  const alertas = itens.filter((item) => Number(item.minimo) > 0 && Number(item.quantidade) <= Number(item.minimo));
+
+  $("ferramenta-resultado").innerHTML = chipsResultado([
+    ["Itens", String(itens.length)],
+    ["Valor em estoque", moedaBr(valorTotal), true],
+    ["Alertas de reposição", String(alertas.length)]
+  ]);
+
+  const lista = $("ferramenta-lista");
+  if (!lista) return;
+  if (!itens.length) {
+    lista.innerHTML = `<p class="agro-vazio">Estoque vazio. Cadastre fertilizantes, sementes, defensivos e diesel.</p>`;
+    return;
+  }
+
+  const categorias = new Map();
+  itens.forEach((item) => {
+    const categoria = item.categoria || "Outros";
+    const atual = categorias.get(categoria) || { itens: 0, valor: 0 };
+    atual.itens += 1;
+    atual.valor += (Number(item.quantidade) || 0) * (Number(item.preco) || 0);
+    categorias.set(categoria, atual);
+  });
+
+  const tabela = [...categorias.entries()]
+    .map(
+      ([categoria, dados]) =>
+        `<tr><td>${escaparHtml(categoria)}</td><td>${dados.itens}</td><td>${moedaBr(dados.valor)}</td></tr>`
+    )
+    .join("");
+
+  lista.innerHTML = `<div class="agro-lista">${itens
+    .map((item) => {
+      const alerta = Number(item.minimo) > 0 && Number(item.quantidade) <= Number(item.minimo);
+      const valor = (Number(item.quantidade) || 0) * (Number(item.preco) || 0);
+      return `<div class="agro-item">
+        <div class="cresce">
+          <strong>${escaparHtml(item.nome)}</strong>
+          <span>${numeroBr(item.quantidade, 1)} ${escaparHtml(item.unidade)} · ${escaparHtml(
+            item.categoria
+          )} · mínimo ${numeroBr(item.minimo, 1)} ${escaparHtml(item.unidade)}</span>
+        </div>
+        <span class="valor">${moedaBr(valor)}</span>
+        <span class="status-pill ${alerta ? "evitar" : "ok"}">${alerta ? "repor" : "ok"}</span>
+        <button type="button" data-acao-ferramenta="remover-estoque" data-id="${escaparHtml(item.id)}" aria-label="Remover ${escaparHtml(
+          item.nome
+        )}"><svg class="ico"><use href="#i-lixeira" /></svg></button>
+      </div>`;
+    })
+    .join("")}</div>
+    <table class="agro-mini-tabela">
+      <thead><tr><th>Categoria</th><th>Itens</th><th>Valor</th></tr></thead>
+      <tbody>${tabela}</tbody>
+    </table>`;
+}
+
+function atualizarPluviometro() {
+  const leituras = lerAgro(CHAVES_AGRO.chuva, []).filter(Boolean);
+  const limite = new Date();
+  limite.setDate(limite.getDate() - 6);
+  const corte = new Date(limite.getTime() - limite.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const soma7 = leituras.filter((leitura) => String(leitura.data) >= corte).reduce((soma, leitura) => soma + (Number(leitura.mm) || 0), 0);
+  const api7 = Number(estado.agro?.acumuladoUltimos7DiasMm);
+  const ultima = leituras[0];
+
+  $("ferramenta-resultado").innerHTML = chipsResultado([
+    ["Soma 7 dias", `${numeroBr(soma7, 1)} mm`, true],
+    ["Leituras", String(leituras.length)],
+    ["Open-Meteo 7 dias", Number.isFinite(api7) ? `${numeroBr(api7, 1)} mm` : "—"],
+    ["Última leitura", ultima ? `${formatarDataCurta(ultima.data)} · ${numeroBr(ultima.mm, 1)} mm` : "—"]
+  ]);
+
+  if (Number.isFinite(api7)) {
+    const diferenca = soma7 - api7;
+    const tolerancia = Math.max(5, api7 * 0.25);
+    if (Math.abs(diferenca) <= tolerancia) {
+      definirAviso(`Pluviômetro e Open-Meteo estão próximos (diferença de ${numeroBr(diferenca, 1)} mm em 7 dias).`, "ok");
+    } else {
+      definirAviso(
+        `Diferença de ${numeroBr(diferenca, 1)} mm em 7 dias entre o pluviômetro e o Open-Meteo. Confira o local da leitura.`,
+        "atencao"
+      );
+    }
+  } else {
+    definirAviso("Consulte uma cidade no topo para comparar as leituras com o Open-Meteo.", "");
+  }
+
+  const lista = $("ferramenta-lista");
+  if (!lista) return;
+  if (!leituras.length) {
+    lista.innerHTML = `<p class="agro-vazio">Nenhuma leitura registrada. Anote a chuva do pluviômetro para acompanhar o acumulado.</p>`;
+    return;
+  }
+
+  lista.innerHTML = `<div class="agro-lista">${leituras
+    .slice(0, 12)
+    .map(
+      (leitura) => `<div class="agro-item">
+        <div class="cresce">
+          <strong>${formatarDataCurta(leitura.data)} · ${numeroBr(leitura.mm, 1)} mm</strong>
+          <span>${escaparHtml(leitura.obs || "Sem observação")}</span>
+        </div>
+        <button type="button" data-acao-ferramenta="remover-chuva" data-id="${escaparHtml(leitura.id)}" aria-label="Remover leitura"><svg class="ico"><use href="#i-lixeira" /></svg></button>
+      </div>`
+    )
+    .join("")}</div>`;
+}
+
+function atualizarPorcentagem(valores) {
+  const base = numeroCampo(valores.base);
+  const percentual = numeroCampo(valores.percentual);
+  const modo = valores.modo || "% do valor";
+  const taxa = (base * percentual) / 100;
+  let resultado = taxa;
+  if (modo === "Acréscimo") resultado = base + taxa;
+  else if (modo === "Desconto") resultado = base - taxa;
+
+  $("ferramenta-resultado").innerHTML = chipsResultado([
+    ["Resultado", numeroBr(resultado, 2), true],
+    ["Percentual", `${numeroBr(percentual, 2)}%`],
+    ["Base", numeroBr(base, 2)]
+  ]);
+
+  const formula =
+    modo === "% do valor"
+      ? `${numeroBr(base, 2)} × ${numeroBr(percentual, 2)}% = ${numeroBr(taxa, 2)}`
+      : modo === "Acréscimo"
+        ? `${numeroBr(base, 2)} + ${numeroBr(taxa, 2)} = ${numeroBr(resultado, 2)}`
+        : `${numeroBr(base, 2)} − ${numeroBr(taxa, 2)} = ${numeroBr(resultado, 2)}`;
+  definirAviso(`Cálculo: ${formula}`, "");
+}
+
+function adicionarTalhao() {
+  const valores = lerCamposFerramenta();
+  const talhoes = lerAgro(CHAVES_AGRO.talhoes, []).filter(Boolean);
+  const area = numeroCampo(valores.area);
+  if (area <= 0) {
+    toast("Informe a área do talhão em hectares.");
+    return;
+  }
+  const nome = String(valores.nome || "").trim() || `Talhão ${talhoes.length + 1}`;
+  talhoes.push({
+    id: idUnico(),
+    nome,
+    area,
+    cultura: valores.cultura || "Soja",
+    estagio: valores.estagio || "Desenvolvimento"
+  });
+  salvarAgro(CHAVES_AGRO.talhoes, talhoes);
+  renderizarFerramentaAtual();
+  toast("Talhão adicionado.");
+}
+
+function adicionarEstoque() {
+  const valores = lerCamposFerramenta();
+  const itens = lerAgro(CHAVES_AGRO.estoque, []).filter(Boolean);
+  const nome = String(valores.nome || "").trim();
+  const quantidade = numeroCampo(valores.quantidade);
+  if (!nome) {
+    toast("Informe o nome do insumo.");
+    return;
+  }
+  if (quantidade < 0) {
+    toast("A quantidade não pode ser negativa.");
+    return;
+  }
+  itens.push({
+    id: idUnico(),
+    nome,
+    categoria: valores.categoria || "Fertilizante",
+    quantidade,
+    unidade: valores.unidade || "kg",
+    minimo: numeroCampo(valores.minimo),
+    preco: numeroCampo(valores.preco)
+  });
+  salvarAgro(CHAVES_AGRO.estoque, itens);
+  renderizarFerramentaAtual();
+  toast("Insumo adicionado ao estoque.");
+}
+
+function adicionarLeituraChuva() {
+  const valores = lerCamposFerramenta();
+  const leituras = lerAgro(CHAVES_AGRO.chuva, []).filter(Boolean);
+  const mm = numeroCampo(valores.mm);
+  if (mm < 0) {
+    toast("A leitura de chuva não pode ser negativa.");
+    return;
+  }
+  leituras.push({
+    id: idUnico(),
+    data: valores.data || dataHojeIso(),
+    mm,
+    obs: String(valores.obs || "").trim()
+  });
+  leituras.sort((a, b) => String(b.data).localeCompare(String(a.data)));
+  salvarAgro(CHAVES_AGRO.chuva, leituras);
+  renderizarFerramentaAtual();
+  toast("Leitura registrada.");
+}
+
+function tratarAcaoFerramenta(acao, id) {
+  if (acao === "add-talhao") return adicionarTalhao();
+  if (acao === "add-estoque") return adicionarEstoque();
+  if (acao === "add-chuva") return adicionarLeituraChuva();
+  if (acao === "registrar-revisao") {
+    const valores = lerCamposFerramenta();
+    const horimetro = numeroCampo(valores.horimetro);
+    const mapa = maquinasAgro();
+    mapa[estado.agroRevisaoTipo] = {
+      horimetro,
+      ultima: horimetro,
+      intervalo: Math.max(1, numeroCampo(valores.intervalo, 1))
+    };
+    salvarAgro(CHAVES_AGRO.maquinas, mapa);
+    const campoUltima = document.querySelector('#ferramenta-corpo [data-campo="ultima"]');
+    if (campoUltima) campoUltima.value = horimetro;
+    atualizarFerramenta();
+    toast("Revisão registrada no horímetro atual.");
+    return;
+  }
+  if (acao === "remover-talhao") {
+    const talhoes = lerAgro(CHAVES_AGRO.talhoes, []).filter((talhao) => String(talhao.id) !== String(id));
+    salvarAgro(CHAVES_AGRO.talhoes, talhoes);
+    renderizarFerramentaAtual();
+    return;
+  }
+  if (acao === "remover-estoque") {
+    const itens = lerAgro(CHAVES_AGRO.estoque, []).filter((item) => String(item.id) !== String(id));
+    salvarAgro(CHAVES_AGRO.estoque, itens);
+    renderizarFerramentaAtual();
+    return;
+  }
+  if (acao === "remover-chuva") {
+    const leituras = lerAgro(CHAVES_AGRO.chuva, []).filter((leitura) => String(leitura.id) !== String(id));
+    salvarAgro(CHAVES_AGRO.chuva, leituras);
+    renderizarFerramentaAtual();
+  }
+}
+
+/* ========================= Configurações ========================= */
+
+function renderConfiguracoes() {
+  if (!$("view-settings")) return;
+
+  const temaAtual = document.documentElement.dataset.theme || "dark";
+  $("select-tema").value = temaAtual;
+
+  const nome = estado.usuario?.nome || "Visitante";
+  $("settings-nome").textContent = nome;
+  $("settings-email").textContent = estado.usuario?.email || "Modo local";
+  preencherAvatar($("settings-avatar"), estado.usuario);
+
+  const integracoes = estado.status?.integracoesEnv || {};
+  const linhas = [
+    ["Firebase Auth", Boolean(firebase) && Boolean(integracoes.firebaseConfigurado)],
+    ["UnoRouter (chat)", Boolean(integracoes.unoRouterConfigurado)],
+    ["Gemini Live (voz)", Boolean(integracoes.geminiLiveConfigurado)],
+    ["ESPN Brasil (proxy)", Boolean(estado.status)],
+    ["Open-Meteo", true]
+  ];
+  $("lista-provedores").innerHTML = linhas
+    .map(
+      ([nomeIntegracao, ativo]) =>
+        `<li><span>${escaparHtml(nomeIntegracao)}</span><span class="badge ${ativo ? "on" : "off"}">${ativo ? "ativo" : "indisponível"}</span></li>`
+    )
+    .join("");
+  $("servidor-url").textContent = estado.status?.url ? `Servidor: ${estado.status.url}` : "Servidor local";
+
+  if ($("select-modelo-settings").options.length === 0) renderMenuModelos();
+}
+
+/* ========================= Perfil ========================= */
+
+function preencherAvatar(elemento, perfil) {
+  if (!elemento) return;
+  elemento.innerHTML = "";
+  if (perfil?.fotoUrl) {
+    const img = document.createElement("img");
+    img.src = perfil.fotoUrl;
+    img.alt = "";
+    img.referrerPolicy = "no-referrer";
+    elemento.appendChild(img);
+  } else {
+    elemento.textContent = iniciais(perfil?.nome);
+  }
+}
+
+function renderPerfil() {
+  const perfil = estado.usuario || {};
+  preencherAvatar($("avatar-usuario"), perfil);
+  $("nome-usuario").textContent = perfil.nome || "Visitante";
+  $("email-usuario").textContent = estado.local ? "Modo local" : perfil.email || "";
+  renderConfiguracoes();
+}
+
+/* ========================= Estudos (card markdown) ========================= */
+
+const MATERIAS_ESTUDO = [
+  {
+    area: "Exatas e Tecnologia",
+    icone: "⚙️",
+    itens: [
+      "Matemática",
+      "Física",
+      "Química",
+      "Estatística",
+      "Cálculo Diferencial",
+      "Geometria Analítica",
+      "Álgebra Linear",
+      "Lógica de Programação",
+      "Banco de Dados",
+      "Inteligência Artificial"
+    ]
+  },
+  {
+    area: "Linguagens e Redação",
+    icone: "✍️",
+    itens: [
+      "Gramática",
+      "Literatura Brasileira",
+      "Interpretação de Texto",
+      "Redação para o Enem",
+      "Redação Dissertativa",
+      "Argumentação",
+      "Figuras de Linguagem",
+      "Produção Textual",
+      "Semântica e Estilística"
+    ]
+  },
+  {
+    area: "Humanas",
+    icone: "🌍",
+    itens: [
+      "História do Brasil",
+      "História Geral",
+      "Geografia",
+      "Geopolítica",
+      "Filosofia",
+      "Sociologia",
+      "Atualidades",
+      "Ciência Política",
+      "Antropologia",
+      "Economia"
+    ]
+  },
+  {
+    area: "Natureza e Saúde",
+    icone: "🧬",
+    itens: [
+      "Biologia",
+      "Genética",
+      "Ecologia",
+      "Anatomia Humana",
+      "Fisiologia",
+      "Saúde Pública",
+      "Nutrição",
+      "Microbiologia",
+      "Bioquímica",
+      "Educação Ambiental"
+    ]
+  },
+  {
+    area: "Agro",
+    icone: "🌱",
+    itens: [
+      "Agronomia",
+      "Ciência do Solo",
+      "Fitossanidade",
+      "Zootecnia",
+      "Irrigação",
+      "Máquinas Agrícolas",
+      "Agricultura de Precisão",
+      "Gestão Rural"
+    ]
+  },
+  {
+    area: "Gestão e Negócios",
+    icone: "📈",
+    itens: [
+      "Administração",
+      "Marketing",
+      "Finanças",
+      "Contabilidade",
+      "Empreendedorismo",
+      "Gestão de Projetos",
+      "Logística",
+      "Recursos Humanos",
+      "Atendimento ao Cliente"
+    ]
+  },
+  {
+    area: "Concursos e Carreiras",
+    icone: "🎯",
+    itens: [
+      "Direito Constitucional",
+      "Direito Administrativo",
+      "Português para Concursos",
+      "Raciocínio Lógico",
+      "Informática para Concursos",
+      "Legislação",
+      "Redação Oficial",
+      "Técnicas de Prova"
+    ]
+  },
+  {
+    area: "Idiomas e Cultura",
+    icone: "🗣️",
+    itens: [
+      "Inglês",
+      "Espanhol",
+      "Francês",
+      "Alemão",
+      "Italiano",
+      "Libras",
+      "Cultura Brasileira",
+      "Artes Visuais",
+      "Música"
+    ]
+  }
+];
+
+const TOTAL_MATERIAS_ESTUDO = MATERIAS_ESTUDO.reduce((soma, grupo) => soma + grupo.itens.length, 0);
+
+const IMAGENS_ESTUDO = [
+  "exatas",
+  "linguagens",
+  "humanas",
+  "natureza",
+  "agro",
+  "gestao",
+  "concursos",
+  "idiomas"
+];
+
+function slugMateria(nome) {
+  return String(nome)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)/g, "");
+}
+
+const materiasPorSlug = new Map();
+for (const grupo of MATERIAS_ESTUDO) {
+  for (const item of grupo.itens) materiasPorSlug.set(slugMateria(item), item);
+}
+
+function markdownCardEstudos() {
+  const linhas = [
+    "# 📚 Card de Estudos",
+    "",
+    `**${TOTAL_MATERIAS_ESTUDO} matérias** organizadas em ${MATERIAS_ESTUDO.length} áreas para montar planos, resumos e exercícios.`,
+    "",
+    "> Toque em qualquer matéria para abrir o chat com um pedido de plano de estudo, resumo e exercícios.",
+    ""
+  ];
+
+  for (const grupo of MATERIAS_ESTUDO) {
+    linhas.push(`## ${grupo.icone} ${grupo.area} · ${grupo.itens.length} matérias`, "");
+    linhas.push(grupo.itens.map((item) => `[${item}](#estudo-${slugMateria(item)})`).join(" · "));
+    linhas.push("");
+  }
+
+  linhas.push(
+    "---",
+    "",
+    "**Como usar:** toque em uma matéria, diga seu nível (fundamental, médio, técnico ou superior) e peça mais exercícios. O WillIAn mantém o contexto da conversa para acompanhar sua trilha.",
+    ""
+  );
+  return linhas.join("\n");
+}
+
+function renderCardEstudos() {
+  $("estudos-grid").innerHTML = MATERIAS_ESTUDO.map((grupo, indice) => {
+    const chips = grupo.itens
+      .map(
+        (item) =>
+          `<button type="button" class="study-sugestao" data-estudo="${slugMateria(item)}">${escaparHtml(item)}</button>`
+      )
+      .join("");
+    return `<article class="study-card">
+      <div class="study-art art-${indice}">
+        <img src="/ASSETS/estudos/${IMAGENS_ESTUDO[indice]}.jpg" alt="" loading="lazy" decoding="async" />
+      </div>
+      <div class="study-body">
+        <div class="study-titulo"><strong>${escaparHtml(grupo.area)}</strong><span>${grupo.itens.length} matérias</span></div>
+        <div class="study-chips">${chips}</div>
+      </div>
+    </article>`;
+  }).join("");
+  $("estudos-total").textContent = `${TOTAL_MATERIAS_ESTUDO} matérias`;
+}
+
+function pedirEstudo(slug) {
+  const materia = materiasPorSlug.get(slug);
+  if (!materia) return;
+  mudarView("chat");
+  enviarMensagem(
+    `Quero estudar ${materia}. Monte um plano com objetivos, tópicos essenciais em ordem de aprendizado, uma trilha de 7 dias, 3 exercícios com gabarito e como acompanhar meu progresso.`
+  );
+}
+
+/* ========================= Voz ========================= */
+
+let falanteAtual = "";
+let mudo = false;
+let timerVoz = null;
+let inicioVoz = 0;
+
+const rotulosVoz = {
+  "solicitando-microfone": "Aguardando permissão do microfone…",
+  "solicitando-token": "Preparando sessão de voz…",
+  "abrindo-sessao": "Abrindo canal com o Gemini…",
+  conectado: "Ouvindo — fale à vontade.",
+  falando: "WillIAn está falando…",
+  encerrado: "Conversa encerrada."
+};
+
+function statusVoz(texto, erro = false) {
+  const elemento = $("voz-status");
+  elemento.textContent = texto;
+  elemento.classList.toggle("erro", erro);
+}
+
+function formatarTempoVoz(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutos = String(Math.floor(total / 60)).padStart(2, "0");
+  const segundos = String(total % 60).padStart(2, "0");
+  return `${minutos}:${segundos}`;
+}
+
+function iniciarTimerVoz() {
+  pararTimerVoz();
+  inicioVoz = Date.now();
+  $("voz-timer").textContent = "00:00";
+  timerVoz = setInterval(() => {
+    $("voz-timer").textContent = formatarTempoVoz(Date.now() - inicioVoz);
+  }, 1000);
+}
+
+function pararTimerVoz() {
+  if (timerVoz) clearInterval(timerVoz);
+  timerVoz = null;
+}
+
+function definirNivelVoz(nivel) {
+  if (mudo) nivel = 0;
+  const medidor = $("voz-medidor");
+  const barras = Array.from(medidor.children);
+  const forca = Math.min(1, Math.max(0, Number(nivel) * 7));
+  medidor.classList.toggle("ativo", forca > 0.05);
+  const meio = (barras.length - 1) / 2;
+  barras.forEach((barra, indice) => {
+    const centro = 1 - Math.abs(indice - meio) / (meio || 1);
+    const altura = 5 + forca * 24 * (0.4 + centro * 0.6) * (0.75 + Math.random() * 0.5);
+    barra.style.height = `${Math.round(altura)}px`;
+  });
+}
+
+function definirFalanteVoz(falante) {
+  const orb = $("orb-voz");
+  orb.classList.toggle("falando", falante === "willian");
+  if (!estado.voz?.estaConectado?.()) return;
+  if (falante === "willian") {
+    statusVoz(rotulosVoz.falando);
+  } else if (mudo) {
+    statusVoz("Microfone silenciado. Toque em Ativar som para falar.");
+  } else {
+    statusVoz(rotulosVoz.conectado);
+  }
+}
+
+function atualizarBadgeVoz(sessao) {
+  const nome =
+    sessao?.displayName ||
+    estado.status?.integracoesEnv?.geminiLiveModeloNome ||
+    estado.status?.integracoesEnv?.geminiLiveModel ||
+    "Gemini Live";
+  $("voz-modelo").textContent = sessao?.voice ? `${nome} · ${sessao.voice}` : nome;
+}
+
+function transcricaoVoz({ tipo, texto }) {
+  if (!texto) return;
+  const caixa = $("voz-transcript");
+  if (tipo === falanteAtual && caixa.lastElementChild) {
+    caixa.lastElementChild.append(texto);
+  } else {
+    const linha = document.createElement("span");
+    const rotulo = document.createElement("strong");
+    rotulo.textContent = `${tipo === "usuario" ? "Você" : "WillIAn"}: `;
+    linha.appendChild(rotulo);
+    linha.append(texto);
+    caixa.appendChild(linha);
+    falanteAtual = tipo;
+  }
+  while (caixa.childElementCount > 8) caixa.firstElementChild.remove();
+  caixa.scrollTop = caixa.scrollHeight;
+}
+
+function finalizarVoz() {
+  estado.voz = null;
+  estado.vozIniciando = false;
+  mudo = false;
+  pararTimerVoz();
+  $("orb-voz").classList.remove("ativo", "falando");
+  $("voz-medidor").classList.remove("ativo");
+  Array.from($("voz-medidor").children).forEach((barra) => {
+    barra.style.height = "";
+  });
+  $("btn-mudo").classList.remove("mudo-ativo");
+  $("btn-mudo-texto").textContent = "Silenciar";
+}
+
+async function abrirVoz() {
+  if (estado.voz || estado.vozIniciando) return;
+  if (!vozDisponivelNoNavegador()) {
+    toast("Este navegador não suporta voz em tempo real.");
+    return;
+  }
+
+  estado.vozIniciando = true;
+  falanteAtual = "";
+  $("voz-transcript").innerHTML = "";
+  $("input-voz-texto").value = "";
+  $("voice-overlay").hidden = false;
+  $("orb-voz").classList.add("ativo");
+  atualizarBadgeVoz();
+  iniciarTimerVoz();
+  statusVoz("Preparando microfone…");
+  atualizarVisibilidade();
+
+  try {
+    estado.voz = await iniciarVozAoVivo({
+      onStatus: (situacao, detalhe, sessao) => {
+        if (situacao === "erro") {
+          statusVoz(detalhe || "Falha na conversa de voz.", true);
+          $("orb-voz").classList.remove("ativo", "falando");
+        } else if (situacao === "conectado") {
+          atualizarBadgeVoz(sessao);
+          statusVoz(rotulosVoz.conectado);
+          $("orb-voz").classList.add("ativo");
+        } else {
+          statusVoz(rotulosVoz[situacao] || "Conectando a voz…");
+        }
+      },
+      onTranscricao: transcricaoVoz,
+      onNivel: definirNivelVoz,
+      onFalante: definirFalanteVoz,
+      onEncerrar: () => {
+        $("orb-voz").classList.remove("ativo", "falando");
+        statusVoz("Conversa encerrada. Feche e abra novamente para falar de novo.");
+        finalizarVoz();
+      }
+    });
+  } catch (erro) {
+    statusVoz(erro?.message || "Não foi possível iniciar a voz.", true);
+    $("orb-voz").classList.remove("ativo", "falando");
+    estado.vozIniciando = false;
+    pararTimerVoz();
+  }
+}
+
+function enviarTextoVoz(texto) {
+  const limpo = String(texto || "").trim();
+  if (!limpo) return false;
+  if (!estado.voz) {
+    toast("Inicie a conversa por voz primeiro.");
+    return false;
+  }
+  try {
+    estado.voz.enviarTexto(limpo);
+    return true;
+  } catch (erro) {
+    toast(erro?.message || "Não foi possível enviar o texto para a voz.");
+    return false;
+  }
+}
+
+function fecharVoz() {
+  estado.voz?.encerrar("fechado-pelo-usuario");
+  finalizarVoz();
+  $("voice-overlay").hidden = true;
+  atualizarVisibilidade();
+}
+
+/* ========================= Sidebar mobile ========================= */
+
+function abrirSidebarMobile() {
+  $("sidebar").classList.add("open");
+  $("sidebar-backdrop").hidden = false;
+}
+
+function fecharSidebarMobile() {
+  $("sidebar").classList.remove("open");
+  $("sidebar-backdrop").hidden = true;
+}
+
+/* ========================= Auth ========================= */
+
+function lerPerfilLocal() {
+  try {
+    return JSON.parse(localStorage.getItem("willian_perfil_local") || "null");
+  } catch {
     return null;
   }
 }
 
-function atualizarResumoCardsAgro() {
-  const categorias = [
-    "propriedade",
-    "unidade",
-    "plantio",
-    "colheita",
-    "pluviometro",
-    "diesel",
-    "inventario",
-    "revisoes",
-    "salario",
-    "manuais"
-  ];
-
-  categorias.forEach((cat) => {
-    const badge = document.getElementById(`agro-badge-${cat}`);
-    if (badge) badge.textContent = String(obterRegistrosPorCategoria(cat).length);
-  });
-
-  if (navBadgeAgro) {
-    navBadgeAgro.textContent = String(estadoAgro.registros.length);
-    navBadgeAgro.hidden = estadoAgro.registros.length === 0;
-  }
-
-  const props = obterRegistrosPorCategoria("propriedade");
-  const unidades = obterRegistrosPorCategoria("unidade");
-  const plantios = obterRegistrosPorCategoria("plantio");
-  const colheitas = obterRegistrosPorCategoria("colheita");
-  const pluviometros = obterRegistrosPorCategoria("pluviometro");
-  const dieselMovs = obterRegistrosPorCategoria("diesel");
-  const inventario = obterRegistrosPorCategoria("inventario");
-  const revisoes = obterRegistrosPorCategoria("revisoes");
-  const salarios = obterRegistrosPorCategoria("salario");
-  const manuais = obterRegistrosPorCategoria("manuais");
-
-  const areaTotal = props.reduce((acc, p) => acc + Number(p.areaTotalHa || 0), 0);
-  const elKpiArea = document.getElementById("agro-kpi-area");
-  if (elKpiArea) elKpiArea.textContent = `${areaTotal.toLocaleString("pt-BR")} ha`;
-
-  const elProp = document.getElementById("agro-stat-propriedade");
-  if (elProp) {
-    elProp.textContent = props.length
-      ? `${props.length} propriedade(s) • ${areaTotal.toLocaleString("pt-BR")} ha`
-      : "Cadastrar fazenda & GPS";
-  }
-
-  const elUni = document.getElementById("agro-stat-unidade");
-  if (elUni) {
-    elUni.textContent = unidades.length
-      ? `${unidades.length} unidade(s)/talhão(ões) ativos`
-      : "Talhões, silos & áreas";
-  }
-
-  const elPlan = document.getElementById("agro-stat-plantio");
-  if (elPlan) {
-    const ultimaCultura = plantios[0]?.cultura ? ` (${plantios[0].cultura})` : "";
-    elPlan.textContent = plantios.length
-      ? `${plantios.length} plantio(s) na safra${ultimaCultura}`
-      : "Safra, cultivar & insumos";
-  }
-
-  const totalSacas = colheitas.reduce((acc, c) => acc + Number(c.sacas || 0), 0);
-  const elKpiHarvest = document.getElementById("agro-kpi-harvest");
-  if (elKpiHarvest) elKpiHarvest.textContent = `${totalSacas.toLocaleString("pt-BR")} sc`;
-
-  const elCol = document.getElementById("agro-stat-colheita");
-  if (elCol) {
-    elCol.textContent = colheitas.length
-      ? `${totalSacas.toLocaleString("pt-BR")} sc colhidas (${colheitas.length} reg.)`
-      : "Sacas, umidade & talhão";
-  }
-
-  const elPluv = document.getElementById("agro-stat-pluviometro");
-  if (elPluv && estadoAgro.pluviometriaAtual) {
-    const totalManual = pluviometros.reduce((acc, p) => acc + Number(p.mm || 0), 0);
-    elPluv.textContent = `API: ${estadoAgro.pluviometriaAtual.chuvaHojeMm} mm • Salvo: ${totalManual} mm`;
-  }
-
-  const saldoLitros = dieselMovs.reduce((acc, d) => {
-    const litros = Number(d.litros || 0);
-    return d.tipoMovimento === "saida" ? acc - litros : acc + litros;
-  }, 0);
-  const elKpiDiesel = document.getElementById("agro-kpi-diesel");
-  if (elKpiDiesel) elKpiDiesel.textContent = `${saldoLitros.toLocaleString("pt-BR")} L`;
-
-  const elDiesel = document.getElementById("agro-stat-diesel");
-  if (elDiesel) {
-    elDiesel.textContent = dieselMovs.length
-      ? `Saldo: ${saldoLitros.toLocaleString("pt-BR")} L (${dieselMovs.length} mov.)`
-      : "Tanque, entradas & consumo";
-  }
-
-  const elInv = document.getElementById("agro-stat-inventario");
-  if (elInv) {
-    elInv.textContent = inventario.length
-      ? `${inventario.length} item(ns) no inventário`
-      : "Máquinas, sementes & insumos";
-  }
-
-  const pendentesRev = revisoes.filter((r) => r.status !== "Concluída").length;
-  const elKpiRev = document.getElementById("agro-kpi-revisions");
-  if (elKpiRev) elKpiRev.textContent = String(pendentesRev);
-
-  const elRev = document.getElementById("agro-stat-revisoes");
-  if (elRev) {
-    elRev.textContent = revisoes.length
-      ? `${revisoes.length} revisão(ões) • ${pendentesRev} programada(s)`
-      : "Horímetro, óleo & filtros";
-  }
-
-  const elSal = document.getElementById("agro-stat-salario");
-  if (elSal) {
-    elSal.textContent = salarios.length
-      ? `${salarios.length} colaborador(es) com % vinculada`
-      : "Comissão safra & equipe";
-  }
-
-  const elMan = document.getElementById("agro-stat-manuais");
-  if (elMan) {
-    elMan.textContent = manuais.length
-      ? `${manuais.length} manual(is) técnico(s) salvo(s)`
-      : "Calibração, guias & SOPs";
-  }
-
-  if (agroSyncSummary) {
-    const mmHoje = estadoAgro.pluviometriaAtual
-      ? `${estadoAgro.pluviometriaAtual.chuvaHojeMm} mm hoje (${estadoAgro.pluviometriaAtual.localizacao.nome})`
-      : "Open-Meteo ativo";
-    agroSyncSummary.textContent = `${estadoAgro.registros.length} registros no Firestore • Pluviômetro: ${mmHoje}`;
-  }
-}
-
-async function carregarDadosAgro() {
-  if (!usuarioAtual) return;
-
-  try {
-    const refAgro = collection(db, "usuarios", usuarioAtual.uid, "agro_dados");
-    const q = query(refAgro, orderBy("criadoEm", "desc"));
-    const snapshot = await getDocs(q);
-
-    estadoAgro.registros = [];
-    snapshot.forEach((docSnap) => {
-      estadoAgro.registros.push({ id: docSnap.id, ...docSnap.data() });
-    });
-  } catch (erro) {
-    console.error("Erro ao carregar dados Agro do Firestore:", erro);
-  }
-
-  await sincronizarPluviometriaAgro();
-  atualizarResumoCardsAgro();
-}
-
-btnAgroUpdateWeather?.addEventListener("click", async () => {
-  const cidade = agroCityInput?.value.trim() || "";
-  await sincronizarPluviometriaAgro(cidade);
-  atualizarResumoCardsAgro();
-});
-
-btnAgroAskWeather?.addEventListener("click", () => {
-  enviarPerguntaAgro(CONFIG_MODULOS_AGRO.pluviometro.promptBase);
-});
-
-btnAgroFullReport?.addEventListener("click", () => {
-  enviarPerguntaAgro(
-    "Gere um relatório gerencial completo da minha fazenda em Markdown, cruzando propriedades, unidades, plantio, colheita, chuvas Open-Meteo (mm), saldo de diesel, revisões de máquinas e comissões da equipe, com tabelas e gráfico Google Charts."
-  );
-});
-
-function gerarOpcoesSelectAgro(lista, labelFn, placeholderVazio) {
-  if (!lista.length) {
-    return `<option value="">${escaparHtml(placeholderVazio)}</option>`;
-  }
-  return [
-    `<option value="">Selecione...</option>`,
-    ...lista.map(
-      (item) => `<option value="${escaparHtml(item.id)}">${escaparHtml(labelFn(item))}</option>`
-    )
-  ].join("");
-}
-
-function renderizarCamposModalAgro(categoria) {
-  const props = obterRegistrosPorCategoria("propriedade");
-  const unidades = obterRegistrosPorCategoria("unidade");
-  const plantios = obterRegistrosPorCategoria("plantio");
-  const colheitas = obterRegistrosPorCategoria("colheita");
-  const inventario = obterRegistrosPorCategoria("inventario");
-  const maquinas = inventario.filter((i) => i.tipoItem === "Maquinário / Implemento");
-
-  const optsPropriedades = gerarOpcoesSelectAgro(
-    props,
-    (p) => `${p.nome} (${p.cidade || "Sem cidade"} - ${p.areaTotalHa || 0} ha)`,
-    "Nenhuma propriedade cadastrada"
-  );
-  const optsUnidades = gerarOpcoesSelectAgro(
-    unidades,
-    (u) => `${u.nome} (${u.areaHa || 0} ha)`,
-    "Nenhuma unidade/talhão cadastrado"
-  );
-  const optsPlantios = gerarOpcoesSelectAgro(
-    plantios,
-    (pl) => `${pl.cultura} • ${pl.cultivar || ""} (${pl.areaPlantadaHa || 0} ha)`,
-    "Nenhum plantio cadastrado"
-  );
-  const optsColheitas = gerarOpcoesSelectAgro(
-    colheitas,
-    (c) => `Colheita ${c.cultura || ""} (${c.sacas || 0} sc)`,
-    "Nenhuma colheita registrada"
-  );
-  const optsMaquinas = gerarOpcoesSelectAgro(
-    maquinas.length ? maquinas : inventario,
-    (m) => `${m.nome} (${m.horimetro || m.quantidade || ""})`,
-    "Nenhum item/máquina no inventário"
-  );
-
-  switch (categoria) {
-    case "propriedade":
-      return `
-        <div class="agro-field-group">
-          <label>Nome da Propriedade / Fazenda *</label>
-          <input type="text" name="nome" placeholder="Ex: Fazenda Santa Clara" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Área Total (hectares) *</label>
-          <input type="number" step="0.01" name="areaTotalHa" placeholder="Ex: 450" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Município / UF (para Open-Meteo)</label>
-          <input type="text" name="cidade" placeholder="Ex: Cascavel, PR" />
-        </div>
-        <div class="agro-field-group">
-          <label>Matrícula / CAR / Observação</label>
-          <input type="text" name="registroCar" placeholder="Ex: CAR-PR-12345" />
-        </div>
-        <div class="agro-field-group">
-          <label>Latitude (opcional)</label>
-          <input type="number" step="any" name="latitude" placeholder="-24.9555" />
-        </div>
-        <div class="agro-field-group">
-          <label>Longitude (opcional)</label>
-          <input type="number" step="any" name="longitude" placeholder="-53.4552" />
-        </div>
-      `;
-
-    case "unidade":
-      return `
-        <div class="agro-field-group">
-          <label>Propriedade Vinculada</label>
-          <select name="propriedadeId">${optsPropriedades}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Tipo de Unidade</label>
-          <select name="tipoUnidade">
-            <option value="Talhão Agrícola">Talhão Agrícola</option>
-            <option value="Silo / Armazém">Silo / Armazém</option>
-            <option value="Piquete / Pastagem">Piquete / Pastagem</option>
-            <option value="Barracão / Oficina">Barracão / Oficina</option>
-          </select>
-        </div>
-        <div class="agro-field-group">
-          <label>Nome da Unidade / Talhão *</label>
-          <input type="text" name="nome" placeholder="Ex: Talhão 04 - Pivô Central" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Área (ha) ou Capacidade (ton)</label>
-          <input type="number" step="0.01" name="areaHa" placeholder="Ex: 85.5" required />
-        </div>
-      `;
-
-    case "plantio":
-      return `
-        <div class="agro-field-group">
-          <label>Propriedade</label>
-          <select name="propriedadeId">${optsPropriedades}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Unidade / Talhão</label>
-          <select name="unidadeId">${optsUnidades}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Cultura *</label>
-          <input type="text" name="cultura" placeholder="Ex: Soja, Milho Safrinha, Trigo" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Cultivar / Híbrido *</label>
-          <input type="text" name="cultivar" placeholder="Ex: Brasmax Fibra IPRO" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Área Plantada (ha) *</label>
-          <input type="number" step="0.01" name="areaPlantadaHa" placeholder="Ex: 85.5" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Data do Plantio</label>
-          <input type="date" name="dataPlantio" value="${new Date().toISOString().slice(0, 10)}" />
-        </div>
-        <div class="agro-field-group full-span">
-          <label>Insumo / Semente do Inventário Utilizado</label>
-          <select name="itemInventarioId">${gerarOpcoesSelectAgro(
-            inventario,
-            (i) => `${i.nome} (Saldo: ${i.quantidade || 0} ${i.unidadeMedida || ""})`,
-            "Nenhum insumo cadastrado no inventário"
-          )}</select>
-        </div>
-      `;
-
-    case "colheita":
-      return `
-        <div class="agro-field-group">
-          <label>Plantio Vinculado</label>
-          <select name="plantioId">${optsPlantios}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Unidade / Talhão</label>
-          <select name="unidadeId">${optsUnidades}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Cultura Colhida *</label>
-          <input type="text" name="cultura" placeholder="Ex: Soja 2026" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Total Colhido (Sacas 60kg) *</label>
-          <input type="number" step="0.1" name="sacas" placeholder="Ex: 5420" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Umidade Média (%)</label>
-          <input type="number" step="0.1" name="umidadePct" placeholder="Ex: 13.5" />
-        </div>
-        <div class="agro-field-group">
-          <label>Preço Estimado / Saca (R$)</label>
-          <input type="number" step="0.01" name="valorSaca" placeholder="Ex: 128.00" />
-        </div>
-      `;
-
-    case "pluviometro": {
-      const chuva = estadoAgro.pluviometriaAtual;
-      return `
-        <div class="agro-openmeteo-box">
-          <div class="agro-openmeteo-row">
-            <strong>Open-Meteo API (${escaparHtml(chuva?.localizacao?.nome || "Cascavel, PR")})</strong>
-            <button type="button" class="btn-secondary-pill" id="btn-refresh-openmeteo">
-              Atualizar mm agora
-            </button>
-          </div>
-          <div class="agro-openmeteo-metrics">
-            <div class="agro-openmeteo-metric">
-              <span>Chuva Hoje</span>
-              <strong id="om-mm-hoje">${chuva ? `${chuva.chuvaHojeMm} mm` : "--"}</strong>
-            </div>
-            <div class="agro-openmeteo-metric">
-              <span>Acumulado 7 dias</span>
-              <strong id="om-mm-7d">${chuva ? `${chuva.acumuladoUltimos7DiasMm} mm` : "--"}</strong>
-            </div>
-            <div class="agro-openmeteo-metric">
-              <span>Previsão 7 dias</span>
-              <strong id="om-mm-prev">${chuva ? `${chuva.previsaoProximos7DiasMm} mm` : "--"}</strong>
-            </div>
-          </div>
-        </div>
-        <div class="agro-field-group">
-          <label>Propriedade / Talhão</label>
-          <select name="propriedadeId">${optsPropriedades}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Chuva Registrada (mm) *</label>
-          <input type="number" step="0.1" name="mm" value="${chuva?.chuvaHojeMm ?? 0}" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Data da Leitura</label>
-          <input type="date" name="dataLeitura" value="${new Date().toISOString().slice(0, 10)}" />
-        </div>
-        <div class="agro-field-group">
-          <label>Origem da Medição</label>
-          <select name="origem">
-            <option value="API Open-Meteo (Automático)">API Open-Meteo (Automático)</option>
-            <option value="Pluviômetro Físico da Fazenda">Pluviômetro Físico da Fazenda</option>
-          </select>
-        </div>
-      `;
-    }
-
-    case "diesel":
-      return `
-        <div class="agro-field-group">
-          <label>Tipo de Movimentação *</label>
-          <select name="tipoMovimento">
-            <option value="entrada">Entrada no Tanque (+ Litros)</option>
-            <option value="saida">Abastecimento de Máquina (- Litros)</option>
-          </select>
-        </div>
-        <div class="agro-field-group">
-          <label>Quantidade (Litros) *</label>
-          <input type="number" step="0.1" name="litros" placeholder="Ex: 1500" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Máquina Abastecida (Inventário)</label>
-          <select name="maquinaId">${optsMaquinas}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Valor por Litro (R$)</label>
-          <input type="number" step="0.01" name="valorLitro" placeholder="Ex: 5.89" />
-        </div>
-        <div class="agro-field-group full-span">
-          <label>Horímetro Atual / Fornecedor / Observação</label>
-          <input type="text" name="observacao" placeholder="Ex: Trator John Deere 6150J - 2.410h" />
-        </div>
-      `;
-
-    case "inventario":
-      return `
-        <div class="agro-field-group">
-          <label>Categoria do Item *</label>
-          <select name="tipoItem">
-            <option value="Maquinário / Implemento">Maquinário / Implemento</option>
-            <option value="Sementes">Sementes</option>
-            <option value="Fertilizantes / Corretivos">Fertilizantes / Corretivos</option>
-            <option value="Defensivos Agrícolas">Defensivos Agrícolas</option>
-            <option value="Peças & Lubrificantes">Peças & Lubrificantes</option>
-          </select>
-        </div>
-        <div class="agro-field-group">
-          <label>Propriedade / Galpão</label>
-          <select name="propriedadeId">${optsPropriedades}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Nome do Item / Máquina *</label>
-          <input type="text" name="nome" placeholder="Ex: Colheitadeira S770 ou Adubo NPK 02-20-18" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Quantidade / Horímetro *</label>
-          <input type="number" step="0.1" name="quantidade" placeholder="Ex: 1200" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Unidade de Medida</label>
-          <input type="text" name="unidadeMedida" placeholder="Ex: kg, L, sacas, horas, un" value="un" />
-        </div>
-        <div class="agro-field-group">
-          <label>Valor Unitário Estimado (R$)</label>
-          <input type="number" step="0.01" name="valorUnitario" placeholder="Ex: 450.00" />
-        </div>
-      `;
-
-    case "revisoes":
-      return `
-        <div class="agro-field-group">
-          <label>Máquina / Equipamento (Inventário) *</label>
-          <select name="maquinaId" required>${optsMaquinas}</select>
-        </div>
-        <div class="agro-field-group">
-          <label>Tipo de Revisão *</label>
-          <select name="tipoRevisao">
-            <option value="Preventiva 250h (Óleo & Filtros)">Preventiva 250h (Óleo & Filtros)</option>
-            <option value="Preventiva 500h (Hidráulico & Transmissão)">Preventiva 500h (Hidráulico & Transmissão)</option>
-            <option value="Revisão Pré-Safra / Colheita">Revisão Pré-Safra / Colheita</option>
-            <option value="Manutenção Corretiva">Manutenção Corretiva</option>
-          </select>
-        </div>
-        <div class="agro-field-group">
-          <label>Horímetro / Km Atual *</label>
-          <input type="number" step="0.1" name="horimetroAtual" placeholder="Ex: 2450" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Próxima Revisão (Horímetro/Km)</label>
-          <input type="number" step="0.1" name="proximaRevisaoHoras" placeholder="Ex: 2700" />
-        </div>
-        <div class="agro-field-group">
-          <label>Status</label>
-          <select name="status">
-            <option value="Programada">Programada</option>
-            <option value="Concluída">Concluída</option>
-            <option value="Urgente">Urgente</option>
-          </select>
-        </div>
-        <div class="agro-field-group">
-          <label>Custo Estimado (R$)</label>
-          <input type="number" step="0.01" name="custo" placeholder="Ex: 3200.00" />
-        </div>
-      `;
-
-    case "salario":
-      return `
-        <div class="agro-field-group">
-          <label>Nome do Colaborador / Operador *</label>
-          <input type="text" name="colaborador" placeholder="Ex: João Silva (Operador)" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Função / Cargo</label>
-          <input type="text" name="funcao" placeholder="Ex: Operador de Colheitadeira" />
-        </div>
-        <div class="agro-field-group">
-          <label>Salário Base Fixo (R$) *</label>
-          <input type="number" step="0.01" name="salarioBase" placeholder="Ex: 3500.00" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Porcentagem sobre Colheita/Produção (%) *</label>
-          <input type="number" step="0.01" name="percentualComissao" placeholder="Ex: 1.5" required />
-        </div>
-        <div class="agro-field-group full-span">
-          <label>Colheita Vinculada para Cálculo Automático</label>
-          <select name="colheitaId">${optsColheitas}</select>
-        </div>
-      `;
-
-    case "manuais":
-    default:
-      return `
-        <div class="agro-field-group">
-          <label>Título do Manual / Protocolo *</label>
-          <input type="text" name="titulo" placeholder="Ex: Calibração Plantadeira & Taxa Variável" required />
-        </div>
-        <div class="agro-field-group">
-          <label>Equipamento / Cultura Relacionada</label>
-          <select name="maquinaId">${optsMaquinas}</select>
-        </div>
-        <div class="agro-field-group full-span">
-          <label>Conteúdo Técnico, Regulagens e Parâmetros *</label>
-          <textarea name="conteudo" rows="4" placeholder="Cole aqui trechos do manual, pressão de bicos, espaçamento, torque ou procedimentos operacionais para a IA Agro consultar..." required></textarea>
-        </div>
-      `;
-  }
-}
-
-function formatarResumoRegistroAgro(reg) {
-  switch (reg.categoria) {
-    case "propriedade":
-      return {
-        titulo: reg.nome || "Propriedade",
-        detalhe: `${reg.areaTotalHa || 0} ha • ${reg.cidade || "Localização padrão"}`
-      };
-    case "unidade":
-      return {
-        titulo: `${reg.nome} (${reg.tipoUnidade || "Unidade"})`,
-        detalhe: `Área/Cap.: ${reg.areaHa || 0}`
-      };
-    case "plantio":
-      return {
-        titulo: `${reg.cultura} — ${reg.cultivar || ""}`,
-        detalhe: `${reg.areaPlantadaHa || 0} ha • Data: ${reg.dataPlantio || "-"}`
-      };
-    case "colheita": {
-      const faturamento = Number(reg.sacas || 0) * Number(reg.valorSaca || 0);
-      return {
-        titulo: `${reg.cultura} • ${Number(reg.sacas || 0).toLocaleString("pt-BR")} sacas`,
-        detalhe: `Umidade: ${reg.umidadePct || "-"}% • Valor est.: R$ ${faturamento.toLocaleString(
-          "pt-BR",
-          { minimumFractionDigits: 2 }
-        )}`
-      };
-    }
-    case "pluviometro":
-      return {
-        titulo: `${reg.mm} mm registrados`,
-        detalhe: `${reg.dataLeitura || "-"} • ${reg.origem || "Pluviômetro"}`
-      };
-    case "diesel":
-      return {
-        titulo: `${reg.tipoMovimento === "saida" ? "Saída (-)" : "Entrada (+)"} ${reg.litros} L`,
-        detalhe: `${reg.observacao || "Movimentação de tanque"}`
-      };
-    case "inventario":
-      return {
-        titulo: `${reg.nome} (${reg.tipoItem || "Item"})`,
-        detalhe: `Saldo: ${reg.quantidade || 0} ${reg.unidadeMedida || ""}`
-      };
-    case "revisoes":
-      return {
-        titulo: `${reg.tipoRevisao}`,
-        detalhe: `Horímetro: ${reg.horimetroAtual || 0}h → Próx.: ${
-          reg.proximaRevisaoHoras || "-"
-        }h • ${reg.status || "Programada"}`
-      };
-    case "salario": {
-      const colheitaVinc = estadoAgro.registros.find((r) => r.id === reg.colheitaId);
-      const baseProducao = colheitaVinc
-        ? Number(colheitaVinc.sacas || 0) * Number(colheitaVinc.valorSaca || 0)
-        : 0;
-      const comissaoCalc = (baseProducao * Number(reg.percentualComissao || 0)) / 100;
-      const total = Number(reg.salarioBase || 0) + comissaoCalc;
-      return {
-        titulo: `${reg.colaborador} (${reg.percentualComissao || 0}%)`,
-        detalhe: `Base: R$ ${Number(reg.salarioBase || 0).toFixed(
-          2
-        )} + Comissão: R$ ${comissaoCalc.toFixed(2)} = R$ ${total.toFixed(2)}`
-      };
-    }
-    case "manuais":
-    default:
-      return {
-        titulo: reg.titulo || "Manual Técnico",
-        detalhe: String(reg.conteudo || "").slice(0, 90)
-      };
-  }
-}
-
-function renderizarListaRegistrosModalAgro(categoria) {
-  if (!agroModalRecordsList || !agroModalRecordsCount) return;
-
-  const itens = obterRegistrosPorCategoria(categoria);
-  agroModalRecordsCount.textContent = `${itens.length} item(ns)`;
-  agroModalRecordsList.innerHTML = "";
-
-  if (itens.length === 0) {
-    agroModalRecordsList.innerHTML = `
-      <div class="agro-record-row">
-        <div class="agro-record-info">
-          <span>Nenhum registro salvo nesta categoria ainda. Preencha acima para salvar no Firestore.</span>
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  itens.forEach((reg) => {
-    const resumo = formatarResumoRegistroAgro(reg);
-    const row = document.createElement("div");
-    row.className = "agro-record-row";
-    row.innerHTML = `
-      <div class="agro-record-info">
-        <strong>${escaparHtml(resumo.titulo)}</strong>
-        <span>${escaparHtml(resumo.detalhe)}</span>
-      </div>
-      <button type="button" class="icon-btn" title="Excluir registro" aria-label="Excluir registro">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="3 6 5 6 21 6"/>
-          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-        </svg>
-      </button>
-    `;
-
-    row.querySelector("button")?.addEventListener("click", async () => {
-      if (!usuarioAtual) return;
-      try {
-        await deleteDoc(doc(db, "usuarios", usuarioAtual.uid, "agro_dados", reg.id));
-        await carregarDadosAgro();
-        renderizarListaRegistrosModalAgro(categoria);
-      } catch (erro) {
-        console.error("Erro ao excluir registro Agro:", erro);
-      }
-    });
-
-    agroModalRecordsList.appendChild(row);
-  });
-}
-
-function abrirModalAgro(categoria) {
-  const cfg = CONFIG_MODULOS_AGRO[categoria] || CONFIG_MODULOS_AGRO.propriedade;
-  estadoAgro.categoriaModalAtiva = categoria;
-
-  if (agroModalTitle) agroModalTitle.textContent = cfg.titulo;
-  if (agroModalFields) agroModalFields.innerHTML = renderizarCamposModalAgro(categoria);
-
-  if (categoria === "pluviometro") {
-    document.getElementById("btn-refresh-openmeteo")?.addEventListener("click", async () => {
-      const chuva = await sincronizarPluviometriaAgro();
-      if (chuva) {
-        const elHoje = document.getElementById("om-mm-hoje");
-        const el7d = document.getElementById("om-mm-7d");
-        const elPrev = document.getElementById("om-mm-prev");
-        const inputMm = agroModalForm?.querySelector('input[name="mm"]');
-        if (elHoje) elHoje.textContent = `${chuva.chuvaHojeMm} mm`;
-        if (el7d) el7d.textContent = `${chuva.acumuladoUltimos7DiasMm} mm`;
-        if (elPrev) elPrev.textContent = `${chuva.previsaoProximos7DiasMm} mm`;
-        if (inputMm) inputMm.value = chuva.chuvaHojeMm;
-      }
-    });
-  }
-
-  renderizarListaRegistrosModalAgro(categoria);
-  if (agroModalBackdrop) agroModalBackdrop.hidden = false;
-}
-
-function fecharModalAgro() {
-  if (agroModalBackdrop) agroModalBackdrop.hidden = true;
-  estadoAgro.categoriaModalAtiva = null;
-}
-
-document.querySelectorAll("[data-agro-category]").forEach((btn) => {
-  btn.addEventListener("click", () => abrirModalAgro(btn.dataset.agroCategory));
-});
-
-btnCloseAgroModal?.addEventListener("click", fecharModalAgro);
-agroModalBackdrop?.addEventListener("click", (e) => {
-  if (e.target === agroModalBackdrop) fecharModalAgro();
-});
-
-btnAgroAskAi?.addEventListener("click", () => {
-  const cat = estadoAgro.categoriaModalAtiva || "propriedade";
-  const cfg = CONFIG_MODULOS_AGRO[cat];
-  fecharModalAgro();
-  navegarParaTela("agro");
-  promptInput.value = `${cfg.promptBase} `;
-  atualizarEstadoBotaoEnviar();
-  promptInput.focus();
-});
-
-agroModalForm?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!usuarioAtual || !estadoAgro.categoriaModalAtiva) return;
-
-  const categoria = estadoAgro.categoriaModalAtiva;
-  const formData = new FormData(agroModalForm);
-  const payload = {
-    categoria,
-    criadoEm: serverTimestamp()
-  };
-
-  formData.forEach((valor, chave) => {
-    payload[chave] = String(valor).trim();
-  });
-
-  try {
-    const refAgro = collection(db, "usuarios", usuarioAtual.uid, "agro_dados");
-    await addDoc(refAgro, payload);
-
-    if (categoria === "plantio" && payload.itemInventarioId) {
-      const itemInv = estadoAgro.registros.find((r) => r.id === payload.itemInventarioId);
-      if (itemInv && Number(itemInv.quantidade) > 0) {
-        const novoSaldo = Math.max(
-          0,
-          Number(itemInv.quantidade) - Number(payload.areaPlantadaHa || 0)
-        );
-        await updateDoc(doc(db, "usuarios", usuarioAtual.uid, "agro_dados", itemInv.id), {
-          quantidade: novoSaldo
-        }).catch(() => {});
-      }
-    }
-
-    if (categoria === "revisoes" && payload.maquinaId && payload.horimetroAtual) {
-      await updateDoc(doc(db, "usuarios", usuarioAtual.uid, "agro_dados", payload.maquinaId), {
-        quantidade: Number(payload.horimetroAtual)
-      }).catch(() => {});
-    }
-
-    await carregarDadosAgro();
-    agroModalFields.innerHTML = renderizarCamposModalAgro(categoria);
-    renderizarListaRegistrosModalAgro(categoria);
-  } catch (erro) {
-    console.error("Erro ao salvar registro Agro no Firestore:", erro);
-    alert(`Erro ao salvar no Firestore: ${erro.message}`);
-  }
-});
-
-function montarContextoInterligadoAgro() {
-  const secoes = [];
-
-  if (estadoAgro.pluviometriaAtual) {
-    const c = estadoAgro.pluviometriaAtual;
-    secoes.push(
-      `[Pluviômetro Open-Meteo em Tempo Real - ${c.localizacao.nome}]: ` +
-        `Chuva hoje: ${c.chuvaHojeMm} mm | Ontem: ${c.chuvaOntemMm} mm | ` +
-        `Acumulado últimos 7 dias: ${c.acumuladoUltimos7DiasMm} mm | Previsão próximos 7 dias: ${c.previsaoProximos7DiasMm} mm.`
-    );
-  }
-
-  const categorias = [
-    "propriedade",
-    "unidade",
-    "plantio",
-    "colheita",
-    "pluviometro",
-    "diesel",
-    "inventario",
-    "revisoes",
-    "salario",
-    "manuais"
-  ];
-
-  categorias.forEach((cat) => {
-    const lista = obterRegistrosPorCategoria(cat);
-    if (lista.length > 0) {
-      const linhas = lista.map((item) => {
-        const r = formatarResumoRegistroAgro(item);
-        return `- ${r.titulo}: ${r.detalhe}`;
-      });
-      secoes.push(`[Firestore • ${CONFIG_MODULOS_AGRO[cat].titulo}]:\n${linhas.join("\n")}`);
-    }
-  });
-
-  return secoes.length
-    ? `\n\n=== DADOS INTERLIGADOS DA PROPRIEDADE (FIRESTORE + OPEN-METEO) ===\n${secoes.join(
-        "\n\n"
-      )}`
-    : "";
-}
-
-btnAgroShowCards?.addEventListener("click", () => {
-  if (agroWelcomeBox) agroWelcomeBox.hidden = false;
-  if (agroChatToolbar) agroChatToolbar.hidden = true;
-  atualizarModoTelaInicial();
-  if (estadoAgro.pluviometriaAtual) {
-    renderizarMiniGraficoPluviometriaAgro(estadoAgro.pluviometriaAtual);
-  }
-});
-
-function iniciarNovaConversaAgro() {
-  estadoAgro.historicoAtual = [];
-
-  if (agroChatFeed) {
-    agroChatFeed.innerHTML = "";
-    agroChatFeed.hidden = true;
-  }
-  if (agroWelcomeBox) agroWelcomeBox.hidden = false;
-  if (agroChatToolbar) agroChatToolbar.hidden = true;
-
-  promptInput.value = "";
-  atualizarEstadoBotaoEnviar();
-  navegarParaTela("agro");
-}
-
-async function adicionarBalaoAgro(papel, texto) {
-  if (agroWelcomeBox) agroWelcomeBox.hidden = true;
-  if (agroChatToolbar) agroChatToolbar.hidden = false;
-  if (agroChatFeed) agroChatFeed.hidden = false;
-  atualizarModoTelaInicial();
-
-  const balao = document.createElement("div");
-  balao.className = `msg-bubble ${papel}`;
-  if (papel === "model") {
-    await renderizarBalaoModelo(balao, texto, {}, true);
-  } else {
-    balao.textContent = texto;
-  }
-
-  agroChatFeed.appendChild(balao);
-  agroChatFeed.scrollTop = agroChatFeed.scrollHeight;
-  return balao;
-}
-
-async function enviarPerguntaAgro(perguntaUsuario) {
-  if (estadoAgro.processando || !perguntaUsuario.trim()) return;
-  estadoAgro.processando = true;
-
-  const historicoAnterior = [...estadoAgro.historicoAtual];
-  await adicionarBalaoAgro("user", perguntaUsuario);
-  estadoAgro.historicoAtual.push({ papel: "user", texto: perguntaUsuario });
-
-  const balaoResposta = await adicionarBalaoAgro(
-    "model",
-    "_Consultando dados interligados do Agro no Firestore e Open-Meteo..._"
-  );
-
-  try {
-    const contextoAgro = montarContextoInterligadoAgro();
-    const resultado = await executarPromptIADinamico({
-      promptUsuario: perguntaUsuario,
-      systemInstruction: `${SYSTEM_PROMPT_AGRO_GEMINI}${contextoAgro}`,
-      historico: historicoAnterior,
-      balaoResposta,
-      feedContainer: agroChatFeed
-    });
-
-    estadoAgro.historicoAtual.push({ papel: "model", texto: resultado.texto });
-  } catch (erro) {
-    await renderizarBalaoModelo(
-      balaoResposta,
-      `### Não foi possível gerar o diagnóstico Agro\n\n- **Detalhe:** ${erro.message}`,
-      { modelo: obterRotuloModeloAtivo(), provedor: "Erro" },
-      false
-    );
-  } finally {
-    estadoAgro.processando = false;
-    agroChatFeed.scrollTop = agroChatFeed.scrollHeight;
-  }
-}
-
-// =========================================================================
-// EVENTOS DA ABA DE CONFIGURAÇÕES
-// =========================================================================
-document.querySelectorAll(".swatch-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    configAtual.accentColor = btn.dataset.color;
-    salvarConfiguracoes();
-    aplicarConfiguracoesNaInterface();
-  });
-});
-
-settingsAccentColor?.addEventListener("input", (e) => {
-  configAtual.accentColor = e.target.value;
-  salvarConfiguracoes();
-  aplicarConfiguracoesNaInterface();
-});
-
-settingsGlowToggle?.addEventListener("change", (e) => {
-  configAtual.ambientGlow = e.target.checked;
-  salvarConfiguracoes();
-  aplicarConfiguracoesNaInterface();
-});
-
-settingsDefaultModel?.addEventListener("change", (e) => {
-  const val = e.target.value;
-  const obj = obterModeloPorId(val);
-  selecionarModelo(val, obj?.nome || val, true);
-});
-
-settingsDefaultReasoning?.addEventListener("change", (e) => {
-  atualizarNivelRaciocinio(e.target.value, true);
-});
-
-settingsStreamToggle?.addEventListener("change", (e) => {
-  configAtual.streaming = e.target.checked;
-  salvarConfiguracoes();
-});
-
-settingsVoiceLang?.addEventListener("change", (e) => {
-  configAtual.voiceLang = e.target.value;
-  salvarConfiguracoes();
-});
-
-settingsVoiceAutosend?.addEventListener("change", (e) => {
-  configAtual.voiceAutoSend = e.target.checked;
-  salvarConfiguracoes();
-});
-
-btnExportMarkdown?.addEventListener("click", () => {
-  const linhas = [
-    `# ${BRAND_NAME} — Conversa Exportada`,
-    `> Modelo ativo: **${obterRotuloModeloAtivo()}** | Data: ${new Date().toLocaleString("pt-BR")}`,
-    ""
-  ];
-  historicoMensagens.forEach((m) => {
-    linhas.push(m.papel === "user" ? `## Usuário\n\n${m.texto}\n` : `## Assistente\n\n${m.texto}\n`);
-  });
-  const blob = new Blob([linhas.join("\n")], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `w3labs_willian_${conversaAtualId}.md`;
-  link.click();
-  URL.revokeObjectURL(url);
-});
-
-btnExportHistory?.addEventListener("click", () => {
-  const payload = {
-    plataforma: BRAND_NAME,
-    modelo: modelSelector.value || GEMINI_DEFAULT_MODEL,
-    temaFundo: configAtual.themeColor,
-    exportadoEm: new Date().toISOString(),
-    conversaId: conversaAtualId,
-    usuario: usuarioAtual?.email || usuarioAtual?.uid || "desconhecido",
-    mensagens: historicoMensagens,
-    rotinas: estadoRotinas.lista,
-    agroRegistros: estadoAgro.registros
-  };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `w3labs_willian_${conversaAtualId}.json`;
-  link.click();
-  URL.revokeObjectURL(url);
-});
-
-btnResetSettings?.addEventListener("click", () => {
-  localStorage.removeItem(SETTINGS_STORAGE_KEY);
-  localStorage.removeItem(THEME_FAMILY_STORAGE_KEY);
-  localStorage.removeItem(MONOCOLOR_STORAGE_KEY);
-  configAtual = carregarConfiguracoes();
-  aplicarConfiguracoesNaInterface();
-  inicializarSeletorModelos();
-  rehidratarGraficosVisiveis();
-});
-
-// =========================================================================
-// AUTENTICAÇÃO REAL E HISTÓRICO DO FIRESTORE
-// =========================================================================
-observarSessao(async (user) => {
-  if (!user) {
-    window.location.href = "/login";
-    return;
-  }
-
-  usuarioAtual = user;
-  const nome = user.displayName || user.email?.split("@")[0] || user.uid.slice(0, 8);
-  const projectId =
-    import.meta.env?.VITE_FIREBASE_PROJECT_ID || auth?.app?.options?.projectId || "Firebase";
-
-  userDisplayName.textContent = nome;
-  userAvatar.textContent = nome.slice(0, 2).toUpperCase();
-  if (userStatusBadge) userStatusBadge.textContent = `${BRAND_NAME} • Ativo`;
-  if (heroWelcomeTitle) heroWelcomeTitle.textContent = `Olá, ${nome}. Por onde começamos?`;
-  if (varziaWelcomeTitle) varziaWelcomeTitle.textContent = "VarzIA Esportes";
-  if (agroWelcomeTitle) agroWelcomeTitle.textContent = "Agro Inteligente";
-
-  if (settingsUserName) settingsUserName.textContent = nome;
-  if (settingsUserEmail) {
-    settingsUserEmail.textContent = `${user.email || user.uid} • ${projectId}`;
-  }
-
-  atualizarModoTelaInicial();
-  await Promise.all([
-    carregarHistoricoSidebar(),
-    carregarNotebooksEstudo(),
-    carregarRotinasProgramadas(),
-    carregarDadosAgro()
-  ]);
-});
-
-async function carregarMensagensDaConversa(conversaId) {
-  if (!usuarioAtual) return;
-
-  try {
-    const refMensagens = collection(
-      db,
-      "usuarios",
-      usuarioAtual.uid,
-      "conversas",
-      conversaId,
-      "mensagens"
-    );
-    const q = query(refMensagens, orderBy("criadoEm", "asc"));
-    const snapshot = await getDocs(q);
-
-    conversaAtualId = conversaId;
-    historicoMensagens = [];
-    chatFeed.innerHTML = "";
-
-    if (snapshot.empty) {
-      chatFeed.hidden = true;
-      heroWelcome.hidden = false;
-      atualizarModoTelaInicial();
-      return;
-    }
-
-    for (const docSnap of snapshot.docs) {
-      const dados = docSnap.data();
-      if (dados?.texto) {
-        historicoMensagens.push({ papel: dados.papel || "user", texto: dados.texto });
-        await adicionarBalaoMensagem(dados.papel || "user", dados.texto);
-      }
-    }
-
-    navegarParaTela("chat");
-    destacarConversaAtivaSidebar(conversaId);
-  } catch (erro) {
-    console.error("Erro ao carregar mensagens da conversa:", erro);
-  }
-}
-
-function destacarConversaAtivaSidebar(conversaId) {
-  historyList.querySelectorAll(".history-row").forEach((row) => {
-    row.classList.toggle("active", row.dataset.conversaId === conversaId);
-  });
-}
-
-async function excluirConversaHistorico(conversaId) {
-  if (!usuarioAtual || !conversaId) return;
-
-  try {
-    const refMensagens = collection(
-      db,
-      "usuarios",
-      usuarioAtual.uid,
-      "conversas",
-      conversaId,
-      "mensagens"
-    );
-    const snapMensagens = await getDocs(refMensagens);
-    const batch = writeBatch(db);
-
-    snapMensagens.forEach((msgDoc) => {
-      batch.delete(msgDoc.ref);
-    });
-
-    const refConversa = doc(db, "usuarios", usuarioAtual.uid, "conversas", conversaId);
-    batch.delete(refConversa);
-
-    await batch.commit();
-
-    if (conversaAtualId === conversaId) {
-      iniciarNovaConversa(true);
-    }
-
-    await carregarHistoricoSidebar();
-  } catch (erro) {
-    console.error("Erro ao excluir conversa do histórico:", erro);
-  }
-}
-
-async function carregarHistoricoSidebar() {
-  if (!usuarioAtual) return;
-
-  const conversas = await listarConversasUsuario(usuarioAtual.uid);
-  historyList.innerHTML = "";
-
-  if (conversas.length === 0) {
-    const vazio = document.createElement("li");
-    vazio.className = "history-empty";
-    vazio.style.cssText = "padding: 8px 12px; font-size: 0.76rem; color: var(--text-muted);";
-    vazio.textContent = "Nenhuma conversa salva ainda.";
-    historyList.appendChild(vazio);
-
-    if (studyQuickChips) studyQuickChips.hidden = true;
-    return;
-  }
-
-  conversas.forEach((conv) => {
-    const li = document.createElement("li");
-    li.className = "history-row";
-    li.dataset.conversaId = conv.id;
-    if (conv.id === conversaAtualId && historicoMensagens.length > 0) {
-      li.classList.add("active");
-    }
-
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "history-item";
-    btn.textContent = conv.titulo || conv.id;
-    btn.title = conv.titulo || conv.id;
-    btn.addEventListener("click", async () => {
-      await carregarMensagensDaConversa(conv.id);
-      fecharMenuMobile();
-    });
-
-    const btnDelete = document.createElement("button");
-    btnDelete.type = "button";
-    btnDelete.className = "history-delete-btn";
-    btnDelete.title = "Excluir conversa";
-    btnDelete.setAttribute("aria-label", "Excluir conversa");
-    btnDelete.innerHTML = `
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <polyline points="3 6 5 6 21 6"/>
-        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-        <path d="M10 11v6"/><path d="M14 11v6"/>
-        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
-      </svg>
-    `;
-    btnDelete.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      await excluirConversaHistorico(conv.id);
-    });
-
-    li.appendChild(btn);
-    li.appendChild(btnDelete);
-    historyList.appendChild(li);
-  });
-
-  if (studyQuickChips) {
-    const recentes = conversas.filter((c) => c.titulo).slice(0, 3);
-    if (recentes.length > 0) {
-      studyQuickChips.innerHTML = recentes
-        .map(
-          (c) => `
-          <button type="button" class="study-chip" data-study-topic="${escaparHtml(c.titulo)}">
-            Revisar tema: ${escaparHtml(c.titulo)}
-          </button>
-        `
-        )
-        .join("");
-
-      studyQuickChips.querySelectorAll("[data-study-topic]").forEach((chip) => {
-        chip.addEventListener("click", () => {
-          navegarParaTela("chat");
-          promptInput.value = `Crie um guia de revisão em Markdown e questões práticas sobre: ${chip.dataset.studyTopic}`;
-          atualizarEstadoBotaoEnviar();
-          promptInput.focus();
-        });
-      });
-      studyQuickChips.hidden = false;
-    } else {
-      studyQuickChips.hidden = true;
-    }
-  }
-}
-
-// =========================================================================
-// CONTROLES DE SIDEBAR E PRESETS
-// =========================================================================
-function abrirMenuMobile() {
-  sidebar.classList.add("mobile-open");
-  sidebarBackdrop.hidden = false;
-}
-
-function fecharMenuMobile() {
-  sidebar.classList.remove("mobile-open");
-  sidebarBackdrop.hidden = true;
-}
-
-btnMobileMenu?.addEventListener("click", () => {
-  if (sidebar.classList.contains("mobile-open")) {
-    fecharMenuMobile();
-  } else {
-    abrirMenuMobile();
-  }
-});
-
-sidebarBackdrop?.addEventListener("click", fecharMenuMobile);
-btnCollapseSidebar?.addEventListener("click", fecharMenuMobile);
-
-function iniciarNovaConversa(limparNotebook = true) {
-  conversaAtualId = `chat_${Date.now()}`;
-  if (limparNotebook) notebookAtivoId = null;
-  historicoMensagens = [];
-  chatFeed.innerHTML = "";
-  chatFeed.hidden = true;
-  if (defaultChartWrapper) defaultChartWrapper.hidden = true;
-  heroWelcome.hidden = false;
-  promptInput.value = "";
-  destacarConversaAtivaSidebar(null);
-  atualizarEstadoBotaoEnviar();
-  navegarParaTela("chat");
-}
-
-btnBrandHome?.addEventListener("click", () => iniciarNovaConversa(true));
-
-btnLogout?.addEventListener("click", async () => {
-  pararDitadoVoz();
-  await sairDaConta();
-  window.location.href = "/login";
-});
-
-// =========================================================================
-// MOTOR UNIFICADO DE IA EM MARKDOWN + STREAMING EM TEMPO REAL
-// =========================================================================
-function detectarAssuntoEsportivo(texto) {
-  return /\b(futebol|brasileir[aã]o|s[ée]rie [ab]|copa do brasil|libertadores|sul-americana|champions|premier league|laliga|paulist[aã]o|carioca|escal[aã][cç][aã]o|placar|jogo|partida|rodada|gol|artilheiro|tabela|classifica[cç][aã]o|t[ée]cnico|flamengo|palmeiras|corinthians|s[aã]o paulo|santos|gr[eê]mio|internacional|cruzeiro|atl[ée]tico|botafogo|vasco|fluminense|bahia|fortaleza|nba|nfl|f[oó]rmula 1|f1|ufc|t[eê]nis|olimp[ií]adas|copa do mundo|neymar|messi|cristiano ronaldo|vin[ií]cius|vini jr)\b/i.test(
-    texto
-  );
-}
-
-async function executarPromptIADinamico({
-  promptUsuario,
-  systemInstruction,
-  historico,
-  balaoResposta,
-  feedContainer
-}) {
-  const modeloSelecionado = modelSelector?.value || configAtual.defaultModel || "4-hydrogen";
-  let ultimoRender = 0;
-
-  const resultado = await enviarChatServidorStream(
-    promptUsuario,
-    modeloSelecionado,
-    historico,
-    async (_delta, textoAcumulado, meta) => {
-      if (!configAtual.streaming) return;
-      const agora = Date.now();
-      if (agora - ultimoRender < 60) return;
-      ultimoRender = agora;
-      await renderizarBalaoModelo(balaoResposta, textoAcumulado, meta, true);
-      if (feedContainer) feedContainer.scrollTop = feedContainer.scrollHeight;
-    },
-    {
-      systemInstruction,
-      reasoningLevel: configAtual.reasoningLevel || "Alto",
-      stream: configAtual.streaming
-    }
-  );
-
-  await renderizarBalaoModelo(
-    balaoResposta,
-    resultado.texto,
-    {
-      modelo: resultado.modelo || obterRotuloModeloAtivo(),
-      provedor: resultado.provedor || "IA"
-    },
+function iniciarApp(perfil, local) {
+  if (estado.appIniciado) return;
+  estado.appIniciado = true;
+  estado.usuario = perfil;
+  estado.local = local;
+
+  aplicarTema(
+    localStorage.getItem("willian_tema") ||
+      (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark"),
     false
   );
 
-  if (feedContainer) feedContainer.scrollTop = feedContainer.scrollHeight;
-  return resultado;
+  carregarConversas();
+  renderPerfil();
+  renderHistorico();
+  renderLigas();
+  atualizarNav();
+  atualizarVisibilidade();
+  atualizarBotaoEnviar();
+
+  carregarModelos().then(carregarStatus);
 }
 
-async function adicionarBalaoMensagem(papel, texto) {
-  if (telaAtual !== "chat") navegarParaTela("chat");
-  heroWelcome.hidden = true;
-  chatFeed.hidden = false;
-  atualizarModoTelaInicial();
+async function iniciarFluxoAuth() {
+  const perfilLocal = lerPerfilLocal();
 
-  const balao = document.createElement("div");
-  balao.className = `msg-bubble ${papel}`;
-  if (papel === "model") {
-    await renderizarBalaoModelo(
-      balao,
-      texto,
-      { modelo: obterRotuloModeloAtivo(), provedor: "Markdown" },
-      false
-    );
-  } else {
-    balao.textContent = texto;
-  }
-  chatFeed.appendChild(balao);
-  chatFeed.scrollTop = chatFeed.scrollHeight;
-  return balao;
-}
-
-function atualizarEstadoBotaoEnviar() {
-  const temTexto = promptInput.value.trim().length > 0;
-  btnSendPrompt.hidden = !temTexto;
-  btnVoiceInput.hidden = temTexto;
-  promptInput.style.height = "auto";
-  promptInput.style.height = `${Math.min(promptInput.scrollHeight, 140)}px`;
-}
-
-promptInput?.addEventListener("input", atualizarEstadoBotaoEnviar);
-
-promptInput?.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    if (promptInput.value.trim()) {
-      promptForm.requestSubmit();
-    }
-  }
-});
-
-async function enviarPerguntaChatGeral(textoUsuario, systemPromptCustom = "") {
-  const tituloConversa =
-    historicoMensagens.length === 0 ? textoUsuario : historicoMensagens[0].texto;
-  const historicoAnterior = [...historicoMensagens];
-
-  await adicionarBalaoMensagem("user", textoUsuario);
-  historicoMensagens.push({ papel: "user", texto: textoUsuario });
-
-  if (usuarioAtual) {
-    salvarMensagemFirestore(
-      usuarioAtual.uid,
-      conversaAtualId,
-      tituloConversa,
-      "user",
-      textoUsuario
-    );
-
-    if (notebookAtivoId) {
-      updateDoc(doc(db, "usuarios", usuarioAtual.uid, "notebooks_estudo", notebookAtivoId), {
-        conversaId: conversaAtualId,
-        atualizadoEm: serverTimestamp()
-      }).catch(() => {});
-    }
-  }
-
-  const balaoResposta = document.createElement("div");
-  balaoResposta.className = "msg-bubble model";
-  chatFeed.appendChild(balaoResposta);
-  await renderizarBalaoModelo(balaoResposta, "_Processando resposta em Markdown..._", {}, true);
-  chatFeed.scrollTop = chatFeed.scrollHeight;
-
-  let systemInstruction = systemPromptCustom || SYSTEM_PROMPT_GERAL_GEMINI;
-  if (!systemPromptCustom && detectarAssuntoEsportivo(textoUsuario)) {
-    try {
-      const espn = await coletarContextoEsportivoParaIA({ pergunta: textoUsuario });
-      systemInstruction =
-        `${SYSTEM_PROMPT_VARZIA_GEMINI}\n` +
-        (espn?.textoContexto ? `\n[Dados ESPN Brasil]:\n${espn.textoContexto}\n\n` : "\n");
-    } catch {
-      systemInstruction = SYSTEM_PROMPT_VARZIA_GEMINI;
-    }
+  if (!firebase) {
+    if (perfilLocal) iniciarApp(perfilLocal, true);
+    else window.location.replace("/login");
+    return;
   }
 
   try {
-    const resultado = await executarPromptIADinamico({
-      promptUsuario: textoUsuario,
-      systemInstruction,
-      historico: historicoAnterior,
-      balaoResposta,
-      feedContainer: chatFeed
+    firebase.observarSessao((usuario) => {
+      if (estado.appIniciado) return;
+      if (usuario) {
+        localStorage.removeItem("willian_perfil_local");
+        iniciarApp(
+          {
+            uid: usuario.uid,
+            nome: usuario.displayName || (usuario.email ? usuario.email.split("@")[0] : "Usuário"),
+            email: usuario.email || "",
+            fotoUrl: usuario.photoURL || ""
+          },
+          false
+        );
+      } else if (perfilLocal) {
+        iniciarApp(perfilLocal, true);
+      } else {
+        window.location.replace("/login");
+      }
     });
-
-    historicoMensagens.push({ papel: "model", texto: resultado.texto });
-
-    if (usuarioAtual && resultado.texto) {
-      await salvarMensagemFirestore(
-        usuarioAtual.uid,
-        conversaAtualId,
-        tituloConversa,
-        "model",
-        resultado.texto
-      );
-      await carregarHistoricoSidebar();
-    }
-  } catch (erro) {
-    await renderizarBalaoModelo(
-      balaoResposta,
-      `### Falha na requisição\n\n- **Modelo:** \`${obterRotuloModeloAtivo()}\`\n- **Erro:** ${erro.message}`,
-      { modelo: obterRotuloModeloAtivo(), provedor: "Erro" },
-      false
-    );
+  } catch {
+    if (perfilLocal) iniciarApp(perfilLocal, true);
+    else window.location.replace("/login");
   }
 }
 
-promptForm?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const textoUsuario = promptInput.value.trim();
-  if (!textoUsuario) return;
-
-  promptInput.value = "";
-  atualizarEstadoBotaoEnviar();
-
-  if (telaAtual === "sports") {
-    await enviarPerguntaVarzIA(textoUsuario);
-    return;
+async function sair() {
+  try {
+    if (!estado.local && firebase) await firebase.sairDaConta();
+  } catch {
+    /* segue para o login mesmo assim */
   }
+  localStorage.removeItem("willian_perfil_local");
+  window.location.href = "/login";
+}
 
-  if (telaAtual === "agro") {
-    await enviarPerguntaAgro(textoUsuario);
-    return;
-  }
+/* ========================= Eventos ========================= */
 
-  await enviarPerguntaChatGeral(textoUsuario);
-});
+function ligarEventos() {
+  $("btn-tema-topo").addEventListener("click", () => {
+    aplicarTema(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  });
 
-// =========================================================================
-// INSTALAÇÃO PWA NATIVA
-// =========================================================================
-window.addEventListener("beforeinstallprompt", (e) => {
-  e.preventDefault();
-  eventoInstalacaoPWA = e;
-});
+  $("select-tema").addEventListener("change", (evento) => aplicarTema(evento.target.value));
 
-btnInstallApp?.addEventListener("click", async () => {
-  if (eventoInstalacaoPWA) {
-    eventoInstalacaoPWA.prompt();
-    await eventoInstalacaoPWA.userChoice;
-    eventoInstalacaoPWA = null;
-    return;
-  }
+  $("btn-modelo").addEventListener("click", (evento) => {
+    evento.stopPropagation();
+    const menu = $("menu-modelos");
+    menu.hidden = !menu.hidden;
+    $("btn-modelo").setAttribute("aria-expanded", String(!menu.hidden));
+  });
 
-  alert(
-    `Para instalar o ${BRAND_NAME} como app:\n• Chrome / Edge: Menu ⋮ → 'Instalar aplicativo'\n• Safari (iOS): Compartilhar → 'Adicionar à Tela de Início'`
-  );
-});
+  $("menu-modelos").addEventListener("click", (evento) => {
+    const opcao = evento.target.closest(".model-option");
+    if (opcao) selecionarModelo(opcao.dataset.modelo);
+  });
 
-// =========================================================================
-// INICIALIZAÇÃO SEQUENCIAL NÃO BLOQUEANTE
-// =========================================================================
-(async function iniciarDashboard() {
-  aplicarConfiguracoesNaInterface();
-  inicializarSeletorModelos();
-  inicializarBotoesLigasVarzIA();
-  atualizarModoTelaInicial();
+  $("select-modelo-settings").addEventListener("change", (evento) => selecionarModelo(evento.target.value));
 
-  garantirGoogleChartsCarregado();
-  await Promise.all([
-    sincronizarStatusServidor(),
-    carregarCatalogoDinamicoModelos(true)
-  ]);
-})();
+  document.addEventListener("click", (evento) => {
+    if (!evento.target.closest(".model-picker")) {
+      $("menu-modelos").hidden = true;
+      $("btn-modelo").setAttribute("aria-expanded", "false");
+    }
+  });
+
+  document.querySelectorAll(".nav-item[data-view]").forEach((botao) => {
+    botao.addEventListener("click", () => mudarView(botao.dataset.view));
+  });
+  $("btn-nav-voz").addEventListener("click", abrirVoz);
+  $("btn-perfil").addEventListener("click", () => mudarView("settings"));
+
+  $("btn-nova-conversa").addEventListener("click", () => {
+    novaConversa();
+    fecharSidebarMobile();
+  });
+
+  $("input-busca").addEventListener("input", (evento) => renderHistorico(evento.target.value));
+
+  $("lista-conversas").addEventListener("click", (evento) => {
+    const apagar = evento.target.closest("[data-apagar]");
+    if (apagar) {
+      apagarConversa(apagar.dataset.apagar);
+      return;
+    }
+    const abrir = evento.target.closest("[data-abrir]");
+    if (abrir) abrirConversa(abrir.dataset.abrir);
+  });
+
+  $("sugestoes-chat").addEventListener("click", (evento) => {
+    const sugestao = evento.target.closest(".suggestion");
+    if (!sugestao) return;
+    if (sugestao.dataset.atalho) {
+      mudarView(sugestao.dataset.atalho);
+      return;
+    }
+    enviarMensagem(sugestao.dataset.prompt || "");
+  });
+
+  $("estudos-grid").addEventListener("click", (evento) => {
+    const sugestao = evento.target.closest("[data-estudo]");
+    if (sugestao) pedirEstudo(sugestao.dataset.estudo);
+  });
+
+  $("btn-estudos-copiar").addEventListener("click", () => {
+    copiarTexto(markdownCardEstudos(), $("btn-estudos-copiar"));
+  });
+
+  $("varzia-ligas").addEventListener("click", (evento) => {
+    const aba = evento.target.closest("[data-liga]");
+    if (!aba) return;
+    estado.liga = aba.dataset.liga;
+    $("varzia-escalacao").hidden = true;
+    estado.escalacaoAtual = null;
+    carregarEspn();
+  });
+
+  $("btn-atualizar-espn").addEventListener("click", () => carregarEspn(true));
+
+  $("varzia-jogos").addEventListener("click", (evento) => {
+    const escalacao = evento.target.closest("[data-escalacao]");
+    if (escalacao) {
+      abrirEscalacao(escalacao.dataset.escalacao);
+      return;
+    }
+    const perguntar = evento.target.closest("[data-pergunta-evento]");
+    if (perguntar) {
+      const jogo = estado.eventosEspn[perguntar.dataset.perguntaEvento];
+      if (!jogo) return;
+      enviarMensagem(
+        `Sobre ${jogo.Casa} x ${jogo.Fora} pela ${jogo.liga}: qual o contexto, o placar ou andamento e o que observar no jogo?`
+      );
+    }
+  });
+
+  $("varzia-escalacao").addEventListener("click", (evento) => {
+    const aba = evento.target.closest("[data-time]");
+    if (aba) {
+      if (!estado.escalacaoAtual) return;
+      estado.escalacaoAtual.timeIndice = Number(aba.dataset.time) || 0;
+      renderEscalacao();
+      return;
+    }
+    if (evento.target.closest("[data-analisar-escalacao]")) {
+      const markdown = escalacaoEmMarkdown();
+      if (markdown) {
+        enviarMensagem(
+          `Analise esta escalação como um comentarista de TV, destacando a formação, os pontos fortes e o que observar no jogo:\n\n${markdown}`
+        );
+      }
+    }
+  });
+  $("btn-copiar-escalacao").addEventListener("click", copiarEscalacao);
+  $("btn-fechar-escalacao").addEventListener("click", () => {
+    $("varzia-escalacao").hidden = true;
+    estado.escalacaoAtual = null;
+  });
+
+  $("agro-tiles").addEventListener("click", (evento) => {
+    const tile = evento.target.closest("[data-ferramenta]");
+    if (tile) abrirFerramenta(tile.dataset.ferramenta);
+  });
+  $("btn-ferramenta-fechar").addEventListener("click", fecharFerramenta);
+  $("ferramenta-corpo").addEventListener("input", (evento) => {
+    const campo = evento.target.dataset.campo;
+    if (!campo) return;
+    if (estado.agroFerramenta === "revisoes" && campo !== "tipo") salvarRevisaoAtual();
+    atualizarFerramenta();
+  });
+  $("ferramenta-corpo").addEventListener("change", (evento) => {
+    const campo = evento.target.dataset.campo;
+    if (!campo) return;
+    if (estado.agroFerramenta === "revisoes" && campo === "tipo") {
+      salvarRevisaoAtual();
+      estado.agroRevisaoTipo = evento.target.value;
+      renderizarFerramentaAtual();
+      return;
+    }
+    if (estado.agroFerramenta === "revisoes") salvarRevisaoAtual();
+    atualizarFerramenta();
+  });
+  $("ferramenta-corpo").addEventListener("click", (evento) => {
+    const botao = evento.target.closest("[data-acao-ferramenta]");
+    if (botao) tratarAcaoFerramenta(botao.dataset.acaoFerramenta, botao.dataset.id);
+  });
+
+  $("varzia-sugestoes").addEventListener("click", (evento) => {
+    const chip = evento.target.closest("[data-pergunta]");
+    if (chip) enviarMensagem(chip.dataset.pergunta);
+  });
+
+  $("form-cidade").addEventListener("submit", (evento) => {
+    evento.preventDefault();
+    carregarAgro($("input-cidade").value);
+  });
+
+  $("btn-agro-ia").addEventListener("click", () => {
+    if (!estado.agro) {
+      toast("Consulte uma cidade primeiro.");
+      return;
+    }
+    enviarMensagem(
+      "Analise a chuva, a previsão e a umidade do solo desta janela e recomende a melhor janela para plantio, pulverização e colheita."
+    );
+  });
+
+  $("feed-inner").addEventListener("click", (evento) => {
+    const copiarMsg = evento.target.closest("[data-copiar]");
+    if (copiarMsg) {
+      const conversa = conversaAtual();
+      const mensagem = conversa?.mensagens[Number(copiarMsg.dataset.copiar)];
+      if (mensagem?.text) copiarTexto(mensagem.text, copiarMsg);
+      return;
+    }
+    const copiarCodigo = evento.target.closest("[data-codigo]");
+    if (copiarCodigo) copiarTexto(decodeURIComponent(copiarCodigo.dataset.codigo), copiarCodigo);
+    const abrirNoCanvas = evento.target.closest("[data-canvas]");
+    if (abrirNoCanvas) {
+      const conversa = conversaAtual();
+      const mensagem = conversa?.mensagens[Number(abrirNoCanvas.dataset.canvas)];
+      if (mensagem?.text) abrirCanvas(mensagem.text);
+    }
+  });
+
+  $("input-prompt").addEventListener("input", () => {
+    ajustarAlturaInput();
+    atualizarBotaoEnviar();
+  });
+
+  $("input-prompt").addEventListener("keydown", (evento) => {
+    if (evento.key === "Enter" && !evento.shiftKey) {
+      evento.preventDefault();
+      enviarMensagem();
+    }
+  });
+
+  $("btn-enviar").addEventListener("click", () => enviarMensagem());
+  $("btn-parar").addEventListener("click", pararGeracao);
+
+  $("btn-anexar").addEventListener("click", (evento) => {
+    evento.stopPropagation();
+    const menu = $("menu-anexos");
+    menu.hidden = !menu.hidden;
+    $("btn-anexar").setAttribute("aria-expanded", String(!menu.hidden));
+  });
+
+  $("menu-anexos").addEventListener("click", (evento) => {
+    const acao = evento.target.closest("[data-acao]")?.dataset.acao;
+    $("menu-anexos").hidden = true;
+    $("btn-anexar").setAttribute("aria-expanded", "false");
+    if (acao === "arquivo") $("input-arquivo").click();
+    else if (acao === "codigo") abrirModalCodigo();
+    else if (acao === "canvas") abrirCanvas($("input-prompt").value.trim());
+  });
+
+  $("input-arquivo").addEventListener("change", async (evento) => {
+    await processarArquivos(evento.target.files);
+    evento.target.value = "";
+  });
+
+  $("anexos").addEventListener("click", (evento) => {
+    const botao = evento.target.closest("[data-remover-anexo]");
+    if (!botao) return;
+    estado.anexos = estado.anexos.filter((anexo) => String(anexo.id) !== String(botao.dataset.removerAnexo));
+    renderAnexos();
+    atualizarBotaoEnviar();
+  });
+
+  $("btn-codigo-fechar").addEventListener("click", fecharModalCodigo);
+  $("btn-codigo-cancelar").addEventListener("click", fecharModalCodigo);
+  $("btn-codigo-add").addEventListener("click", anexarCodigoDoModal);
+  $("modal-codigo").addEventListener("click", (evento) => {
+    if (evento.target === $("modal-codigo")) fecharModalCodigo();
+  });
+
+  $("btn-canvas-fechar").addEventListener("click", fecharCanvas);
+  $("btn-canvas-usar").addEventListener("click", usarCanvasNoChat);
+  $("btn-canvas-copiar").addEventListener("click", async () => {
+    const texto = $("canvas-editor").value.trim();
+    if (!texto) {
+      toast("O canvas está vazio.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(texto);
+      toast("Canvas copiado.");
+    } catch {
+      toast("Não foi possível copiar automaticamente.");
+    }
+  });
+  $("canvas-editor").addEventListener("input", atualizarPreviewCanvas);
+  $("canvas-panel").addEventListener("click", (evento) => {
+    if (evento.target === $("canvas-panel")) fecharCanvas();
+  });
+
+  document.addEventListener("click", (evento) => {
+    if (!evento.target.closest(".attach-wrap")) {
+      $("menu-anexos").hidden = true;
+      $("btn-anexar").setAttribute("aria-expanded", "false");
+    }
+  });
+
+  $("btn-voz-rapida").addEventListener("click", abrirVoz);
+  $("btn-fechar-voz").addEventListener("click", fecharVoz);
+  $("btn-encerrar-voz").addEventListener("click", fecharVoz);
+  $("btn-mudo").addEventListener("click", () => {
+    if (!estado.voz) return;
+    mudo = estado.voz.definirMudo(!mudo);
+    $("btn-mudo-texto").textContent = mudo ? "Ativar som" : "Silenciar";
+    $("btn-mudo").classList.toggle("mudo-ativo", mudo);
+    definirNivelVoz(0);
+    if (estado.voz.estaConectado?.()) {
+      statusVoz(mudo ? "Microfone silenciado. Toque em Ativar som para falar." : rotulosVoz.conectado);
+    }
+  });
+
+  $("form-voz-texto").addEventListener("submit", (evento) => {
+    evento.preventDefault();
+    const entrada = $("input-voz-texto");
+    if (enviarTextoVoz(entrada.value)) entrada.value = "";
+  });
+
+  $("btn-sair").addEventListener("click", sair);
+
+  $("btn-limpar-historico").addEventListener("click", () => {
+    if (!window.confirm("Apagar todas as conversas salvas neste navegador?")) return;
+    localStorage.removeItem(chaveConversas());
+    estado.conversas = [];
+    estado.conversaAtualId = null;
+    $("feed-inner").innerHTML = "";
+    renderHistorico();
+    atualizarVisibilidade();
+    toast("Histórico local limpo.");
+  });
+
+  $("btn-abrir-sidebar").addEventListener("click", abrirSidebarMobile);
+  $("btn-fechar-sidebar").addEventListener("click", fecharSidebarMobile);
+  $("sidebar-backdrop").addEventListener("click", fecharSidebarMobile);
+
+  document.addEventListener("keydown", (evento) => {
+    if ((evento.metaKey || evento.ctrlKey) && evento.key.toLowerCase() === "k") {
+      evento.preventDefault();
+      abrirSidebarMobile();
+      $("input-busca").focus();
+    }
+    if (evento.key === "Escape") {
+      $("menu-modelos").hidden = true;
+      $("menu-anexos").hidden = true;
+      $("btn-anexar").setAttribute("aria-expanded", "false");
+      fecharSidebarMobile();
+      if (!$("canvas-panel").hidden) fecharCanvas();
+      if (!$("modal-codigo").hidden) fecharModalCodigo();
+      if (!$("voice-overlay").hidden) fecharVoz();
+      if (!$("agro-ferramenta").hidden) fecharFerramenta();
+    }
+  });
+}
+
+/* ========================= Boot ========================= */
+
+ligarEventos();
+iniciarFluxoAuth();

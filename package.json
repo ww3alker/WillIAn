@@ -1,0 +1,16 @@
+{
+  "name": "w3labs-willian",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node Server.js",
+    "dev": "node --watch Server.js",
+    "start:4146": "node Server.js --port=4146",
+    "dev:4146": "node --watch Server.js --port=4146",
+    "test": "node --check Server.js && node --check JS/login.js && node --check JS/dashboard.js && node --check JS/gemini-live.js && node --check APIS/ESPN/espnapi.js && node --check APIS/Firebase/FirebaseClient.js && node --check APIS/GeminiLive/GeminiLiveServer.js && node --check APIS/GeminiLive/GeminiChatServer.js && node --check APIS/OpenMeteo/openmeteo.js && node --check APIS/Unorouter/UnoRouter.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

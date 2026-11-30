@@ -1,6 +1,22 @@
 const OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
 const OPEN_METEO_GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search";
 
+function descreverCodigoTempo(codigo) {
+  const c = Number(codigo);
+  if (!Number.isFinite(c)) return "Condição indisponível";
+  if (c === 0) return "Céu limpo";
+  if (c <= 2) return "Parcialmente nublado";
+  if (c === 3) return "Nublado";
+  if (c === 45 || c === 48) return "Nevoeiro";
+  if (c >= 51 && c <= 57) return "Garoa";
+  if (c >= 61 && c <= 67) return "Chuva";
+  if (c >= 71 && c <= 77) return "Neve";
+  if (c >= 80 && c <= 82) return "Pancadas de chuva";
+  if (c === 85 || c === 86) return "Pancadas de neve";
+  if (c >= 95) return "Tempestade";
+  return "Condição variável";
+}
+
 // Coordenadas padrão (Cascavel - PR) caso a propriedade ainda não tenha lat/lon cadastrados
 export const COORDENADAS_PADRAO_AGRO = {
   nome: "Cascavel, PR",
@@ -64,6 +80,13 @@ export async function buscarPluviometriaOpenMeteo({
   const params = new URLSearchParams({
     latitude: String(lat),
     longitude: String(lon),
+    current: [
+      "temperature_2m",
+      "relative_humidity_2m",
+      "precipitation",
+      "wind_speed_10m",
+      "weather_code"
+    ].join(","),
     daily: [
       "precipitation_sum",
       "rain_sum",
@@ -84,6 +107,16 @@ export async function buscarPluviometriaOpenMeteo({
   }
 
   const dados = await resp.json();
+  const atualApi = dados?.current || {};
+  const atual = {
+    temperaturaC: atualApi.temperature_2m ?? null,
+    umidadePct: atualApi.relative_humidity_2m ?? null,
+    ventoKmh: atualApi.wind_speed_10m ?? null,
+    chuvaMm: atualApi.precipitation ?? 0,
+    codigoTempo: atualApi.weather_code ?? null,
+    descricao: descreverCodigoTempo(atualApi.weather_code),
+    horario: atualApi.time || null
+  };
   const daily = dados?.daily || {};
   const datas = daily.time || [];
   const precipitacoes = daily.precipitation_sum || [];
@@ -132,6 +165,7 @@ export async function buscarPluviometriaOpenMeteo({
       longitude: lon
     },
     dataHoje: datas[indiceHoje] || new Date().toISOString().slice(0, 10),
+    atual,
     chuvaHojeMm,
     chuvaOntemMm,
     acumuladoUltimos7DiasMm: Number(acumuladoUltimos7DiasMm.toFixed(1)),

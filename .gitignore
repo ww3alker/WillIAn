@@ -42,3 +42,5 @@ desktop.ini
 *.swp
 *.swo
 *~
+.vercel
+.env*

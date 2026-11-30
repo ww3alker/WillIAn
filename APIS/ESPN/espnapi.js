@@ -39,6 +39,7 @@ export const LIGAS_POPULARES_ESPN = [
   { id: "bra.copa_do_brazil", esporte: "soccer", liga: "bra.copa_do_brazil", nome: "Copa do Brasil", sigla: "CDB" },
   { id: "conmebol.libertadores", esporte: "soccer", liga: "conmebol.libertadores", nome: "Libertadores", sigla: "LIB" },
   { id: "conmebol.sudamericana", esporte: "soccer", liga: "conmebol.sudamericana", nome: "Sul-Americana", sigla: "SULA" },
+  { id: "conmebol.recopa", esporte: "soccer", liga: "conmebol.recopa", nome: "Recopa", sigla: "REC" },
   { id: "bra.camp.paulista", esporte: "soccer", liga: "bra.camp.paulista", nome: "Paulistão", sigla: "PAUL" },
   { id: "bra.camp.carioca", esporte: "soccer", liga: "bra.camp.carioca", nome: "Carioca", sigla: "CAR" },
   { id: "uefa.champions", esporte: "soccer", liga: "uefa.champions", nome: "Champions League", sigla: "UCL" },
@@ -359,12 +360,44 @@ export function formatarDataHoraBrasil(isoString) {
   }
 }
 
+export function formatarTempoJogo(segundos) {
+  const total = Math.max(0, Math.trunc(Number(segundos) || 0));
+  const minutos = Math.floor(total / 60);
+  const restante = total % 60;
+  return `${String(minutos).padStart(2, "0")}:${String(restante).padStart(2, "0")}`;
+}
+
+export function obterRelogioPartida(evento) {
+  const clock = Math.max(0, Math.trunc(Number(evento?.status?.clock) || 0));
+  const periodo = Number(evento?.status?.period) || 1;
+  const limites = { 1: 2700, 2: 5400, 3: 5850, 4: 7200, 5: 7200 };
+  const limite = limites[periodo] || 5400;
+  const displayClock = String(evento?.status?.displayClock || "");
+  const acrescimosDisplay = displayClock.match(/^(\d+)'\s*\+\s*(\d+)'/);
+
+  if (acrescimosDisplay) {
+    const baseDisplay = Number(acrescimosDisplay[1]) * 60;
+    const acrescimosIniciais = Number(acrescimosDisplay[2]) * 60;
+    const principal = clock > 0 ? Math.min(clock, baseDisplay) : baseDisplay;
+    const acrescimos = Math.max(acrescimosIniciais, clock - principal);
+    return { principal, acrescimos, limite, periodo, emAcrescimos: acrescimos > 0 };
+  }
+
+  if (clock > limite) {
+    return { principal: limite, acrescimos: clock - limite, limite, periodo, emAcrescimos: true };
+  }
+
+  return { principal: clock, acrescimos: 0, limite, periodo, emAcrescimos: false };
+}
+
 export async function buscarPlacarLiga({ esporte, liga, dates, week, seasontype } = {}) {
   const url = ESPN_ENDPOINTS.site.scoreboard({ esporte, liga, dates, week, seasontype });
   const data = await fetchEspnJson(url);
   return {
     url,
     ligaNome: data?.leagues?.[0]?.name || liga,
+    ligaLogo: data?.leagues?.[0]?.logos?.find((logo) => logo.rel?.includes("default"))?.href ||
+      data?.leagues?.[0]?.logos?.[0]?.href || "",
     temporada: data?.leagues?.[0]?.season?.displayName || "",
     eventos: data?.events || []
   };
@@ -495,6 +528,9 @@ export async function coletarContextoEsportivoParaIA({
   } else if (texto.includes("sul-americana") || texto.includes("sul americana")) {
     esporte = "soccer";
     liga = "conmebol.sudamericana";
+  } else if (texto.includes("recopa")) {
+    esporte = "soccer";
+    liga = "conmebol.recopa";
   } else if (texto.includes("paulist")) {
     esporte = "soccer";
     liga = "bra.camp.paulista";
@@ -528,8 +564,9 @@ export async function coletarContextoEsportivoParaIA({
   }
 
   try {
+    const dates = liga === "conmebol.recopa" ? String(new Date().getFullYear()) : undefined;
     const [placarRes, noticiasRes, tabelaRes] = await Promise.allSettled([
-      buscarPlacarLiga({ esporte, liga }),
+      buscarPlacarLiga({ esporte, liga, dates }),
       buscarNoticiasLiga({ esporte, liga, limit: 6 }),
       buscarClassificacaoLiga({ esporte, liga })
     ]);
