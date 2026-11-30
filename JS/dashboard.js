@@ -36,6 +36,7 @@ const estado = {
   conversaAtualId: null,
   modelos: [],
   modelo: localStorage.getItem("willian_modelo") || "gpt-5.4:free",
+  modeloImagem: localStorage.getItem("willian_modelo_imagem") || "agnes-image-2.5-flash:free",
   defaultModel: "",
   gerando: false,
   abort: null,
@@ -54,7 +55,16 @@ const estado = {
   status: null,
   voz: null,
   vozIniciando: false,
-  appIniciado: false
+  appIniciado: false,
+  estudioTool: "imagens",
+  estudioOpcoes: {},
+  estudioGerando: false,
+  estudioAbort: null,
+  estudioUltimo: null,
+  biblioteca: [],
+  bibFiltro: "tudo",
+  notas: [],
+  pomodoro: { running: false, remaining: 1500, mode: "foco", intervalo: null }
 };
 
 const LIGAS = [
@@ -119,6 +129,25 @@ async function copiarTexto(texto, botao) {
 
 /* ========================= Tema ========================= */
 
+const CORES_TEMA = ["vermelho", "laranja", "amarelo", "lima", "verde", "ciano", "azul", "roxo", "rosa"];
+
+function atualizarMetaTema() {
+  const cor = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", cor || "#171717");
+}
+
+function aplicarCor(cor, persistir = true) {
+  const escolhida = CORES_TEMA.includes(cor) ? cor : "azul";
+  document.documentElement.dataset.cor = escolhida;
+  if (persistir) localStorage.setItem("willian_cor", escolhida);
+  document.querySelectorAll("[data-cor-tema]").forEach((botao) => {
+    botao.setAttribute("aria-checked", String(botao.dataset.corTema === escolhida));
+  });
+  atualizarMetaTema();
+}
+
 function aplicarTema(tema, persistir = true) {
   document.documentElement.dataset.theme = tema;
   if (persistir) localStorage.setItem("willian_tema", tema);
@@ -129,9 +158,7 @@ function aplicarTema(tema, persistir = true) {
   const select = $("select-tema");
   if (select) select.value = tema;
 
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", tema === "dark" ? "#171717" : "#ffffff");
+  atualizarMetaTema();
 }
 
 /* ========================= Markdown ========================= */
@@ -327,19 +354,15 @@ function criarConversa(modo) {
   return conversa;
 }
 
-function renderHistorico(filtro = "") {
+function renderHistorico() {
   const lista = $("lista-conversas");
   const vazio = $("historico-vazio");
-  const termo = filtro.trim().toLowerCase();
   const ordenadas = [...estado.conversas].sort((a, b) => b.atualizadoEm - a.atualizadoEm);
-  const filtradas = termo
-    ? ordenadas.filter((c) => String(c.titulo || "").toLowerCase().includes(termo))
-    : ordenadas;
 
-  vazio.hidden = filtradas.length > 0;
-  vazio.textContent = termo ? "Nenhuma conversa encontrada." : "Nenhuma conversa salva ainda.";
+  vazio.hidden = ordenadas.length > 0;
+  vazio.textContent = "Nenhuma conversa salva ainda.";
 
-  lista.innerHTML = filtradas
+  lista.innerHTML = ordenadas
     .map(
       (c) => `<li class="history-item ${c.id === estado.conversaAtualId ? "ativa" : ""}" data-id="${c.id}">
         <button type="button" class="hist-open" data-abrir="${c.id}">
@@ -363,7 +386,7 @@ function abrirConversa(id) {
   atualizarNav();
   renderFeed(true);
   atualizarVisibilidade();
-  renderHistorico($("input-busca").value);
+  renderHistorico();
   fecharSidebarMobile();
 }
 
@@ -377,16 +400,13 @@ function apagarConversa(id) {
     $("feed-inner").innerHTML = "";
   }
   salvarConversas();
-  renderHistorico($("input-busca").value);
+  renderHistorico();
   atualizarVisibilidade();
 }
 
 function novaConversa() {
-  if (estado.gerando) pararGeracao();
   estado.conversaAtualId = null;
-  $("feed-inner").innerHTML = "";
-  renderHistorico($("input-busca").value);
-  atualizarVisibilidade();
+  mudarView("chat");
   $("input-prompt").value = "";
   ajustarAlturaInput();
   atualizarBotaoEnviar();
@@ -431,7 +451,7 @@ function mensagemHtml(mensagem, indice) {
       : "";
 
   return `<div class="msg msg-ai ${mensagem.erro ? "msg-error" : ""}" data-idx="${indice}">
-    <div class="ai-avatar"><img src="/ASSETS/WILLIAN.png" alt="" /></div>
+    <div class="ai-avatar"><img src="/ASSETS/WILLIAN-logo.png" alt="" /></div>
     <div class="msg-body">
       <div class="msg-meta"><strong>WillIAn</strong>${metaTags}</div>
       <div class="md ${mensagem.streaming ? "streaming" : ""}">${corpo}</div>
@@ -840,7 +860,7 @@ async function enviarMensagem(textoForcado) {
   atualizarBotaoEnviar();
 
   salvarConversas();
-  renderHistorico($("input-busca").value);
+  renderHistorico();
   renderFeed(true);
   atualizarVisibilidade();
   persistirMensagem(
@@ -892,7 +912,7 @@ async function enviarMensagem(textoForcado) {
     conversa.atualizadoEm = Date.now();
     salvarConversas();
     renderFeed();
-    renderHistorico($("input-busca").value);
+    renderHistorico();
     atualizarBotaoEnviar();
     if (!bolha.erro && bolha.text) persistirMensagem(conversa, "model", bolha.text);
   }
@@ -920,8 +940,55 @@ function nomeModelo(id) {
   return estado.modelos.find((m) => m.id === id)?.nome || id;
 }
 
-function renderMenuModelos() {
-  const menu = $("menu-modelos");
+const MODELOS_IMAGEM_FALLBACK = [
+  { id: "agnes-image-2.5-flash:free", nome: "Agnes 2.5 Flash", descricao: "Rápido · grátis" },
+  { id: "agnes-image-2.1-flash:free", nome: "Agnes 2.1 Flash", descricao: "Rápido · grátis" },
+  { id: "agnes-image-2.0-flash:free", nome: "Agnes 2.0 Flash", descricao: "Rápido · grátis" }
+];
+
+function modelosImagem() {
+  const catalogo = unoRouter?.MODELOS_IMAGEM_GRATUITOS_UNOROUTER;
+  if (!catalogo) return MODELOS_IMAGEM_FALLBACK;
+  return Object.entries(catalogo).flatMap(([chave, modelos]) =>
+    modelos.map((m) => ({
+      ...m,
+      grupo: chave === "agnes" ? "UnoRouter • Agnes" : "UnoRouter • AI Horde"
+    }))
+  );
+}
+
+function nomeModeloImagem(id) {
+  return modelosImagem().find((m) => m.id === id)?.nome || id;
+}
+
+function menuModelosImagemHtml() {
+  const grupos = new Map();
+  for (const modelo of modelosImagem()) {
+    const grupo = modelo.grupo || "Imagens grátis";
+    if (!grupos.has(grupo)) grupos.set(grupo, []);
+    grupos.get(grupo).push(modelo);
+  }
+
+  let html = "";
+  for (const [grupo, modelos] of grupos) {
+    html += `<div class="model-group">${escaparHtml(grupo)}</div>`;
+    html += modelos
+      .map(
+        (m) => `<button type="button" class="model-option ${m.id === estado.modeloImagem ? "selected" : ""}" data-modelo="${escaparHtml(m.id)}" data-tipo-modelo="imagem">
+          <span class="mo-info">
+            <span class="mo-name">${escaparHtml(m.nome)}</span>
+            <span class="mo-desc">${escaparHtml(m.descricao || "")}</span>
+          </span>
+          <span class="mo-ctx">grátis</span>
+        </button>`
+      )
+      .join("");
+  }
+
+  return html || `<div class="model-group">Nenhum modelo de imagem disponível</div>`;
+}
+
+function menuModelosHtml() {
   const grupos = new Map();
   for (const modelo of estado.modelos) {
     const grupo = modelo.subProvedor || "Modelos";
@@ -945,8 +1012,14 @@ function renderMenuModelos() {
       .join("");
   }
 
-  menu.innerHTML = html || `<div class="model-group">Nenhum modelo disponível</div>`;
+  return html || `<div class="model-group">Nenhum modelo disponível</div>`;
+}
+
+function renderMenuModelos() {
+  const menu = $("menu-modelos");
+  menu.innerHTML = menuModelosHtml();
   $("modelo-atual").textContent = nomeModelo(estado.modelo);
+  renderStudioModelos();
 
   const select = $("select-modelo-settings");
   if (select) {
@@ -959,10 +1032,22 @@ function renderMenuModelos() {
   }
 }
 
-function selecionarModelo(id) {
+function selecionarModelo(id, tipo = "chat") {
+  if (tipo === "imagem") {
+    estado.modeloImagem = id;
+    localStorage.setItem("willian_modelo_imagem", id);
+    const menuStudio = $("studio-modelo-menu");
+    if (menuStudio) menuStudio.hidden = true;
+    $("studio-modelo-btn")?.setAttribute("aria-expanded", "false");
+    renderStudioModelos();
+    return;
+  }
   estado.modelo = id;
   localStorage.setItem("willian_modelo", id);
   $("modelo-atual").textContent = nomeModelo(id);
+  const menuStudio = $("studio-modelo-menu");
+  if (menuStudio) menuStudio.hidden = true;
+  $("studio-modelo-btn")?.setAttribute("aria-expanded", "false");
   $("menu-modelos").hidden = true;
   $("btn-modelo").setAttribute("aria-expanded", "false");
   renderMenuModelos();
@@ -1017,34 +1102,65 @@ async function carregarStatus() {
 /* ========================= Views ========================= */
 
 function atualizarNav() {
-  document.querySelectorAll(".nav-item[data-view]").forEach((botao) => {
+  document.querySelectorAll(".mode-item[data-view]").forEach((botao) => {
     botao.classList.toggle("active", botao.dataset.view === estado.view);
+  });
+  document.querySelectorAll(".sidebar-nav .nav-item[data-view]").forEach((botao) => {
+    const ativo =
+      botao.dataset.view === estado.view &&
+      !(estado.view === "estudio" && estado.estudioTool === "imagens");
+    botao.classList.toggle("active", ativo);
+  });
+  document.querySelectorAll(".sidebar-nav [data-estudio-atalho]").forEach((botao) => {
+    botao.classList.toggle(
+      "active",
+      estado.view === "estudio" && botao.dataset.estudioAtalho === estado.estudioTool
+    );
   });
 }
 
 function atualizarVisibilidade() {
   const emConfig = estado.view === "settings";
   const emEstudos = estado.view === "estudos";
+  const emMusica = estado.view === "musica";
+  const emNotas = estado.view === "notas";
+  const emPomodoro = estado.view === "pomodoro";
+  const emFinancas = estado.view === "financas";
+  const emEstudio = estado.view === "estudio";
+  const emBiblioteca = estado.view === "biblioteca";
   const conversa = conversaAtual();
   const temConversa = Boolean(conversa && conversa.mensagens.length);
   const vozAberta = !$("voice-overlay").hidden;
 
-  for (const view of ["chat", "sports", "agro", "estudos", "settings"]) {
+  for (const view of ["chat", "sports", "agro", "estudos", "musica", "settings", "estudio", "biblioteca", "notas", "pomodoro", "financas"]) {
     const secao = $(`view-${view}`);
     if (!secao) continue;
     const ativa = view === estado.view;
-    secao.hidden = !ativa || (view !== "settings" && view !== "estudos" && temConversa);
+    secao.hidden =
+      !ativa || (view !== "settings" && view !== "estudos" && view !== "musica" && temConversa);
   }
 
-  $("feed").hidden = emConfig || emEstudos || !temConversa;
-  $("composer").hidden = emConfig || emEstudos || vozAberta;
+  $("feed").hidden =
+    emConfig || emEstudos || emMusica || emNotas || emPomodoro || emFinancas || emEstudio || emBiblioteca || !temConversa;
+  $("composer").hidden =
+    emConfig || emEstudos || emMusica || emNotas || emPomodoro || emFinancas || emEstudio || emBiblioteca || vozAberta;
+
+  // Chat vazio: sobe o campo de texto para o centro, estilo página inicial
+  const inicioLimpo = estado.view === "chat" && !temConversa && !vozAberta;
+  document.querySelector(".main").classList.toggle("inicio-limpo", inicioLimpo);
 
   const rotulos = {
     chat: ["#i-chat", "Chat", "Pergunte qualquer coisa"],
     sports: ["#i-trofeu", "VarzIA", "Pergunte sobre jogos, tabelas e análise"],
     agro: ["#i-folha", "Agro", "Pergunte sobre clima, solo e campo"],
     estudos: ["#i-livro", "Estudos", ""],
-    settings: ["#i-config", "Configurações", ""]
+    musica: ["#i-nota", "Música", ""],
+    settings: ["#i-config", "Configurações", ""],
+    estudio: ["#i-spark", "Estúdio IA", "Ferramentas de IA"],
+    biblioteca: ["#i-pasta", "Biblioteca", ""],
+    notas: ["#i-canvas", "Notas", ""],
+    pomodoro: ["#i-onda", "Pomodoro", ""],
+    financas: ["#i-porcento", "Finanças", ""]
   };
   const [icone, rotulo, placeholder] = rotulos[estado.view] || rotulos.chat;
   $("composer-mode").querySelector("use").setAttribute("href", icone);
@@ -1058,16 +1174,26 @@ function mudarView(view) {
     return;
   }
   if (estado.gerando) pararGeracao();
+  if (view !== "estudio" && estado.estudioGerando) {
+    estado.estudioAbort?.abort();
+    estado.estudioAbort = null;
+    estado.estudioGerando = false;
+  }
   estado.view = view;
   atualizarNav();
 
   if (view !== "settings") {
     estado.conversaAtualId = null;
     $("feed-inner").innerHTML = "";
-    renderHistorico($("input-busca").value);
+    renderHistorico();
     if (view === "sports") carregarEspn();
     if (view === "agro" && !estado.agro) carregarAgro($("input-cidade").value);
     if (view === "estudos") renderCardEstudos();
+    if (view === "estudio") renderEstudio();
+    if (view === "biblioteca") renderBiblioteca();
+    if (view === "notas") renderNotas();
+    if (view === "pomodoro") renderPomodoro();
+    if (view === "financas") renderFinancas();
   } else {
     renderConfiguracoes();
   }
@@ -1077,6 +1203,7 @@ function mudarView(view) {
   if (view === "chat" || view === "sports" || view === "agro") {
     $("input-prompt").focus();
   }
+  if (view === "estudio") $("studio-input")?.focus();
 }
 
 /* ========================= VarzIA (ESPN) ========================= */
@@ -1481,8 +1608,8 @@ function renderAgro(dados) {
 
 /* ---------- Ferramentas do Agro ---------- */
 
-function campoAgro({ chave, rotulo, valor = "", tipo = "number", passo = "any", sufixo = "", opcoes = null, dica = "" }) {
-  const id = `campo-agro-${chave}`;
+function campoAgro({ chave, rotulo, valor = "", tipo = "number", passo = "any", sufixo = "", opcoes = null, dica = "", prefixo = "agro" }) {
+  const id = `campo-${prefixo}-${chave}`;
   const controle = opcoes
     ? `<select id="${id}" data-campo="${chave}">${opcoes
         .map(
@@ -2441,12 +2568,306 @@ function renderCardEstudos() {
 }
 
 function pedirEstudo(slug) {
+  if (slug === "musica") {
+    mudarView("musica");
+    return;
+  }
   const materia = materiasPorSlug.get(slug);
   if (!materia) return;
   mudarView("chat");
   enviarMensagem(
     `Quero estudar ${materia}. Monte um plano com objetivos, tópicos essenciais em ordem de aprendizado, uma trilha de 7 dias, 3 exercícios com gabarito e como acompanhar meu progresso.`
   );
+}
+
+/* ========================= Aula de música ========================= */
+
+// estado/dedos: 6ª corda → 1ª · 0 = solta · "x" = abafada · número = casa
+const ACORDES_VIOLAO = [
+  { nome: "Em", estado: [0, 2, 2, 0, 0, 0], dedos: [0, 2, 3, 0, 0, 0], nivel: "Muito fácil" },
+  { nome: "E", estado: [0, 2, 2, 1, 0, 0], dedos: [0, 2, 3, 1, 0, 0], nivel: "Fácil" },
+  { nome: "Am", estado: ["x", 0, 2, 2, 1, 0], dedos: [0, 0, 2, 3, 1, 0], nivel: "Fácil" },
+  { nome: "C", estado: ["x", 3, 2, 0, 1, 0], dedos: [0, 3, 2, 0, 1, 0], nivel: "Fácil" },
+  { nome: "A", estado: ["x", 0, 2, 2, 2, 0], dedos: [0, 0, 1, 2, 3, 0], nivel: "Médio" },
+  { nome: "G", estado: [3, 2, 0, 0, 0, 3], dedos: [2, 1, 0, 0, 0, 3], nivel: "Médio" },
+  { nome: "D", estado: ["x", "x", 0, 2, 3, 2], dedos: [0, 0, 0, 1, 3, 2], nivel: "Fácil" },
+  { nome: "Dm", estado: ["x", "x", 0, 2, 3, 1], dedos: [0, 0, 0, 2, 3, 1], nivel: "Médio" },
+  { nome: "E7", estado: [0, 2, 0, 1, 0, 0], dedos: [0, 2, 0, 1, 0, 0], nivel: "Fácil" },
+  { nome: "D7", estado: ["x", "x", 0, 2, 1, 2], dedos: [0, 0, 0, 2, 1, 3], nivel: "Fácil" },
+  { nome: "A7", estado: ["x", 0, 2, 0, 2, 0], dedos: [0, 0, 1, 0, 3, 0], nivel: "Médio" },
+  { nome: "C7", estado: ["x", 3, 2, 3, 1, 0], dedos: [0, 3, 2, 4, 1, 0], nivel: "Médio" }
+];
+
+const RITMOS_INICIANTE = [
+  {
+    nome: "Balada (4/4) — comece por esta",
+    linhas: [
+      "1      e    2      e    3      e    4      e",
+      "↓      ·    ↓      ↑    ↑      ↓    ↑      ·"
+    ],
+    dica: "A batida mais comum em músicas lentas. Palhetada leve e pulso constante."
+  },
+  {
+    nome: "Pop (4/4)",
+    linhas: [
+      "1      e    2      e    3      e    4      e",
+      "↓      ·    ↓      ↑    ·      ↓    ↑      ·"
+    ],
+    dica: "Base do pop e do rock leve. A mão continua descendo no vazio para não perder o tempo."
+  },
+  {
+    nome: "Valsa / modão (3/4)",
+    linhas: ["1      2      3", "↓      ↓      ↑"],
+    dica: "Três tempos por compasso: grave, grave e agudo. Boa para as primeiras trocas de acorde."
+  }
+];
+
+function linhaCasas(acorde) {
+  return acorde.estado.map((valor) => (valor === "x" ? "x" : String(valor))).join(" · ");
+}
+
+function tabelaAcordes(lista) {
+  const linhas = ["| Acorde | 6ª → 1ª | Nível |", "| --- | --- | --- |"];
+  for (const nome of lista) {
+    const acorde = ACORDES_VIOLAO.find((a) => a.nome === nome);
+    if (acorde) linhas.push(`| **${acorde.nome}** | ${linhaCasas(acorde)} | ${acorde.nivel} |`);
+  }
+  return linhas;
+}
+
+function diagramaAcorde(acorde) {
+  const xInicio = 20;
+  const passoString = 17.2;
+  const xFim = xInicio + 5 * passoString;
+  const yNut = 40;
+  const passoTraste = 22;
+  const yBase = yNut + 5 * passoTraste;
+  const yMarcador = yNut - 9;
+
+  const cordas = [];
+  for (let i = 0; i < 6; i++) {
+    const x = (xInicio + i * passoString).toFixed(1);
+    cordas.push(`<line class="acorde-grade" x1="${x}" y1="${yNut}" x2="${x}" y2="${yBase}"/>`);
+  }
+
+  const trastes = [];
+  for (let f = 1; f <= 5; f++) {
+    const y = yNut + f * passoTraste;
+    trastes.push(`<line class="acorde-grade" x1="${xInicio}" y1="${y}" x2="${xFim.toFixed(1)}" y2="${y}"/>`);
+  }
+
+  const marcadores = [];
+  acorde.estado.forEach((valor, indice) => {
+    const x = (xInicio + indice * passoString).toFixed(1);
+    if (valor === "x") {
+      marcadores.push(`<text class="acorde-abafada" x="${x}" y="${yMarcador}" text-anchor="middle">×</text>`);
+      return;
+    }
+    if (valor === 0) {
+      marcadores.push(`<text class="acorde-solta" x="${x}" y="${yMarcador}" text-anchor="middle">○</text>`);
+      return;
+    }
+    const y = yNut + (valor - 0.5) * passoTraste;
+    marcadores.push(`<circle class="acorde-bolinha" cx="${x}" cy="${y}" r="8.5"/>`);
+    const dedo = acorde.dedos[indice];
+    if (dedo) {
+      marcadores.push(`<text class="acorde-dedo" x="${x}" y="${y + 3.4}" text-anchor="middle">${dedo}</text>`);
+    }
+  });
+
+  return `<figure class="acorde-card">
+    <figcaption>${acorde.nome}</figcaption>
+    <svg viewBox="0 0 112 162" role="img" aria-label="Diagrama do acorde ${acorde.nome}">
+      <line class="acorde-pestana" x1="${xInicio}" y1="${yNut}" x2="${xFim.toFixed(1)}" y2="${yNut}"/>
+      ${trastes.join("")}
+      ${cordas.join("")}
+      ${marcadores.join("")}
+    </svg>
+  </figure>`;
+}
+
+function acordesUsadosNaMusica(dados) {
+  const todos = [];
+  const conhecidos = [];
+  for (const nome of Array.isArray(dados.acordes) ? dados.acordes : []) {
+    const limpo = String(nome).trim();
+    if (!limpo || todos.includes(limpo)) continue;
+    todos.push(limpo);
+    const base = limpo.split("/")[0];
+    const conhecido = ACORDES_VIOLAO.find((a) => a.nome.toLowerCase() === base.toLowerCase());
+    if (conhecido && !conhecidos.includes(conhecido.nome)) conhecidos.push(conhecido.nome);
+  }
+  return { todos, conhecidos };
+}
+
+function secaoAcordesHtml(dados) {
+  const { conhecidos } = acordesUsadosNaMusica(dados);
+  const partes = [];
+  if (conhecidos.length) {
+    partes.push(`<h3 class="acordes-subtitulo">Acordes desta música</h3>`);
+    partes.push(
+      `<div class="acordes-grid">${conhecidos
+        .map((nome) => diagramaAcorde(ACORDES_VIOLAO.find((a) => a.nome === nome)))
+        .join("")}</div>`
+    );
+  }
+  partes.push(`<h3 class="acordes-subtitulo">Os 12 acordes do iniciante</h3>`);
+  partes.push(`<div class="acordes-grid">${ACORDES_VIOLAO.map(diagramaAcorde).join("")}</div>`);
+  return partes.join("");
+}
+
+function mdCabecalhoAula(dados) {
+  const linhas = [];
+  linhas.push(`# Aula de violão — ${String(dados.titulo || "").trim()}`, "");
+  linhas.push(
+    `**Artista:** ${String(dados.artista || "").trim()} · **Nível:** iniciante · **Fonte:** ${String(dados.fonte || "Cifra Club")}`,
+    ""
+  );
+  linhas.push("> Afinação padrão: **E · A · D · G · B · E** — da 6ª corda (a mais grossa) para a 1ª.", "");
+  linhas.push("## 1. Acordes do iniciante", "");
+  linhas.push(
+    "Cada diagrama mostra as 6 cordas (E A D G B E, da grossa para a fina) e as 5 primeiras casas. Bolinha com número = dedo: **1** indicador · **2** médio · **3** anelar · **4** mínimo. `○` corda solta · `×` corda abafada.",
+    ""
+  );
+  return linhas.join("\n");
+}
+
+function mdAcordesTabela(dados) {
+  const { todos, conhecidos } = acordesUsadosNaMusica(dados);
+  const linhas = [];
+  linhas.push(...tabelaAcordes(ACORDES_VIOLAO.map((a) => a.nome)), "");
+  if (todos.length) {
+    linhas.push("### Acordes desta música", "");
+    linhas.push(todos.map((nome) => `**${nome}**`).join(" · "), "");
+  }
+  if (conhecidos.length) {
+    linhas.push("Como montar cada um:", "");
+    linhas.push(...tabelaAcordes(conhecidos), "");
+  }
+  return linhas.join("\n");
+}
+
+function mdRitmoAula() {
+  const linhas = [];
+  linhas.push("## 2. Ritmo em flechas", "");
+  linhas.push(
+    "Conte em voz alta **1 e 2 e 3 e 4 e** enquanto toca. `↓` = palhetada para baixo · `↑` = para cima · `·` = pausa (a mão passa no ar).",
+    ""
+  );
+  for (const ritmo of RITMOS_INICIANTE) {
+    linhas.push(`### ${ritmo.nome}`, "");
+    linhas.push("```ritmo", ...ritmo.linhas, "```", "");
+    linhas.push(ritmo.dica, "");
+  }
+  return linhas.join("\n");
+}
+
+function mdRestoAula(dados) {
+  const cifra = String(dados.cifra || "").trim();
+  const letra = String(dados.letra || "").trim();
+  const linhas = [];
+
+  linhas.push("## 3. Cifra e letra", "");
+  if (cifra) {
+    linhas.push("Acordes alinhados sobre a letra — toque cada acorde no momento em que ele aparece:", "");
+    linhas.push("```cifra", cifra, "```", "");
+    if (dados.urlCifra) linhas.push(`Cifra completa no [Cifra Club](${dados.urlCifra}).`, "");
+  } else {
+    linhas.push("Não encontrei a cifra desta música, mas a letra serve para treinar o ritmo:", "");
+    linhas.push("```letra", letra, "```", "");
+  }
+
+  linhas.push("## 4. Plano de prática — 15 minutos", "");
+  linhas.push(
+    "- **3 min** — troque os acordes da música devagar, sem ritmo, conferindo cada corda.",
+    "- **4 min** — toque o ritmo das flechas nas cordas abafadas, contando 1 e 2 e 3 e 4 e.",
+    "- **6 min** — junte ritmo e cifra a 60 BPM, uma parte da música por vez.",
+    "- **2 min** — toque do início ao fim sem parar; erros tudo bem, o tempo manda.",
+    ""
+  );
+
+  linhas.push("## 5. Dicas de iniciante", "");
+  linhas.push(
+    "- Aperte a corda perto do traste, com a ponta do dedo em pé.",
+    "- Troque de acorde no **último tempo** do compasso, não no primeiro.",
+    "- Corda que não soa? Ajuste a ponta do dedo e relaxe o pulso.",
+    "- 15 minutos por dia vencem 2 horas de uma vez por semana.",
+    ""
+  );
+
+  linhas.push("---", "", "**WillIAn · W3Labs** — aula gerada com cifra do Cifra Club e letra do Lyrics.ovh.");
+  return linhas.join("\n");
+}
+
+function montarMarkdownAula(dados) {
+  return [mdCabecalhoAula(dados), mdAcordesTabela(dados), mdRitmoAula(), mdRestoAula(dados)].join("\n\n");
+}
+
+function renderizarAulaHtml(dados) {
+  return (
+    renderizarMarkdown(mdCabecalhoAula(dados)) +
+    secaoAcordesHtml(dados) +
+    renderizarMarkdown(mdRitmoAula() + "\n\n" + mdRestoAula(dados))
+  );
+}
+
+let markdownAulaAtual = "";
+let ultimaAulaMusica = null;
+
+async function buscarMusicasAula(termo) {
+  const resultados = $("musica-resultados");
+  const wrap = $("musica-aula-wrap");
+  wrap.hidden = true;
+  resultados.hidden = false;
+  resultados.innerHTML = `<p class="musica-status">Buscando músicas…</p>`;
+
+  try {
+    const resposta = await fetch(`/api/musica/buscar?q=${encodeURIComponent(termo)}`);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) throw new Error(dados.erro || "A busca de músicas falhou.");
+    const lista = Array.isArray(dados.resultados) ? dados.resultados : [];
+    if (!lista.length) {
+      resultados.innerHTML = `<p class="musica-status">Nenhuma música encontrada. Tente o nome do artista.</p>`;
+      return;
+    }
+    resultados.innerHTML = lista
+      .map(
+        (item) => `<button type="button" class="musica-resultado" role="listitem"
+          data-artista="${escaparHtml(item.artista)}" data-titulo="${escaparHtml(item.titulo)}">
+          <strong>${escaparHtml(item.titulo)}</strong>
+          <span>${escaparHtml(item.artista)}</span>
+        </button>`
+      )
+      .join("");
+  } catch (erro) {
+    resultados.innerHTML = `<p class="musica-status erro">${escaparHtml(erro.message)}</p>`;
+  }
+}
+
+async function abrirAulaMusica(artista, titulo) {
+  const wrap = $("musica-aula-wrap");
+  const alvo = $("musica-aula");
+  const fonte = $("musica-aula-fonte");
+  wrap.hidden = false;
+  fonte.textContent = `Preparando aula de ${titulo}…`;
+  alvo.innerHTML = `<p class="musica-status">Buscando cifra e letra…</p>`;
+
+  try {
+    const resposta = await fetch(
+      `/api/musica/aula?artista=${encodeURIComponent(artista)}&titulo=${encodeURIComponent(titulo)}`
+    );
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) throw new Error(dados.erro || "Não foi possível montar a aula.");
+    markdownAulaAtual = montarMarkdownAula(dados);
+    ultimaAulaMusica = dados;
+    fonte.textContent = `${dados.titulo} · ${dados.artista} · ${dados.fonte}`;
+    alvo.innerHTML = renderizarAulaHtml(dados);
+    alvo.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (erro) {
+    markdownAulaAtual = "";
+    fonte.textContent = "";
+    alvo.innerHTML = `<p class="musica-status erro">${escaparHtml(erro.message)}</p>`;
+  }
 }
 
 /* ========================= Voz ========================= */
@@ -2550,6 +2971,7 @@ function finalizarVoz() {
   estado.voz = null;
   estado.vozIniciando = false;
   mudo = false;
+  saudacaoProfessorFeita = false;
   pararTimerVoz();
   $("orb-voz").classList.remove("ativo", "falando");
   $("voz-medidor").classList.remove("ativo");
@@ -2560,33 +2982,58 @@ function finalizarVoz() {
   $("btn-mudo-texto").textContent = "Silenciar";
 }
 
-async function abrirVoz() {
+let saudacaoProfessorFeita = false;
+
+function saudarProfessorViolao() {
+  if (saudacaoProfessorFeita || !estado.voz) return;
+  saudacaoProfessorFeita = true;
+  try {
+    estado.voz.enviarTexto(
+      "Comece a aula cumprimentando e pedindo para eu tocar o primeiro acorde da música."
+    );
+  } catch {
+    saudacaoProfessorFeita = false;
+  }
+}
+
+async function abrirVoz(opcoes = {}) {
   if (estado.voz || estado.vozIniciando) return;
   if (!vozDisponivelNoNavegador()) {
     toast("Este navegador não suporta voz em tempo real.");
     return;
   }
 
+  const modoViolao = opcoes.modo === "violao";
   estado.vozIniciando = true;
   falanteAtual = "";
+  saudacaoProfessorFeita = false;
+  $("voz-titulo").textContent = modoViolao ? "WillIAn · Aula de violão" : "WillIAn Voz";
+  $("voice-overlay").classList.toggle("modo-violao", modoViolao);
   $("voz-transcript").innerHTML = "";
   $("input-voz-texto").value = "";
   $("voice-overlay").hidden = false;
   $("orb-voz").classList.add("ativo");
   atualizarBadgeVoz();
   iniciarTimerVoz();
-  statusVoz("Preparando microfone…");
+  statusVoz(modoViolao ? "Preparando o microfone para ouvir seu violão…" : "Preparando microfone…");
   atualizarVisibilidade();
 
   try {
     estado.voz = await iniciarVozAoVivo({
+      modo: opcoes.modo || "",
+      contexto: opcoes.contexto || null,
       onStatus: (situacao, detalhe, sessao) => {
         if (situacao === "erro") {
           statusVoz(detalhe || "Falha na conversa de voz.", true);
           $("orb-voz").classList.remove("ativo", "falando");
         } else if (situacao === "conectado") {
           atualizarBadgeVoz(sessao);
-          statusVoz(rotulosVoz.conectado);
+          if (modoViolao) {
+            statusVoz("Ouvindo o violão — toque um acorde perto do microfone.");
+            saudarProfessorViolao();
+          } else {
+            statusVoz(rotulosVoz.conectado);
+          }
           $("orb-voz").classList.add("ativo");
         } else {
           statusVoz(rotulosVoz[situacao] || "Conectando a voz…");
@@ -2644,6 +3091,18 @@ function fecharSidebarMobile() {
   $("sidebar-backdrop").hidden = true;
 }
 
+function aplicarSidebarMinimizada(minimizada, persistir = true) {
+  $("sidebar").classList.toggle("minimizada", minimizada);
+  const botao = $("btn-retrair-sidebar");
+  if (botao) {
+    const rotulo = minimizada ? "Expandir menu" : "Minimizar menu";
+    botao.setAttribute("aria-expanded", String(!minimizada));
+    botao.title = rotulo;
+    botao.setAttribute("aria-label", rotulo);
+  }
+  if (persistir) localStorage.setItem("willian_sidebar_min", minimizada ? "1" : "0");
+}
+
 /* ========================= Auth ========================= */
 
 function lerPerfilLocal() {
@@ -2660,13 +3119,16 @@ function iniciarApp(perfil, local) {
   estado.usuario = perfil;
   estado.local = local;
 
+  aplicarCor(localStorage.getItem("willian_cor") || "azul", false);
   aplicarTema(
     localStorage.getItem("willian_tema") ||
       (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark"),
     false
   );
+  aplicarSidebarMinimizada(localStorage.getItem("willian_sidebar_min") === "1", false);
 
   carregarConversas();
+  carregarBiblioteca();
   renderPerfil();
   renderHistorico();
   renderLigas();
@@ -2722,6 +3184,1196 @@ async function sair() {
   window.location.href = "/login";
 }
 
+/* ========================= Estúdio IA ========================= */
+
+const ESTUDIO_TOOLS = {
+  imagens: {
+    chip: "Imagens",
+    titulo: "Criar imagens",
+    subtitulo: "Use um modelo ou descreva uma ideia. As imagens são geradas de graça pelos modelos gratuitos do UnoRouter.",
+    placeholder: "Descreva sua imagem",
+    icone: "#i-canvas",
+    tipo: "imagem",
+    opcoes: [
+      {
+        id: "proporcao",
+        rotulo: "Proporção",
+        icone: "#i-proporcao",
+        padrao: "quadrado",
+        valores: [
+          ["quadrado", "1:1"],
+          ["paisagem", "16:9"],
+          ["retrato", "9:16"],
+          ["classico", "4:3"],
+          ["vertical", "3:4"]
+        ]
+      },
+      {
+        id: "formato",
+        rotulo: "Formato",
+        icone: "#i-formato",
+        padrao: "fotorrealista",
+        valores: [
+          ["fotorrealista", "Fotorrealista"],
+          ["ilustracao", "Ilustração"],
+          ["anime", "Anime"],
+          ["3d", "3D"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "Campo", prompt: "Drone sobrevoando uma lavoura ao amanhecer, luz dourada, ultra detalhado", imagem: "/ASSETS/estudos/agro.jpg" },
+      { rotulo: "Geometria", prompt: "Formas geométricas neon flutuando no escuro, vidro translúcido, render 3D", imagem: "/ASSETS/estudos/exatas.jpg" },
+      { rotulo: "Mundo", prompt: "Globo terrestre esculpido em mármore entre colunas gregas, luz dramática", imagem: "/ASSETS/estudos/humanas.jpg" },
+      { rotulo: "Idiomas", prompt: "Planeta Terra com balões de fala coloridos e monumentos do mundo, estilo 3D", imagem: "/ASSETS/estudos/idiomas.jpg" },
+      { rotulo: "Crescimento", prompt: "Gráfico de barras de vidro dourado em alta com moedas flutuando, fundo escuro", imagem: "/ASSETS/estudos/gestao.jpg" },
+      { rotulo: "Vida", prompt: "Hélice de DNA verde com folhas e células, macro científico, brilho suave", imagem: "/ASSETS/estudos/natureza.jpg" },
+      { rotulo: "Meta", prompt: "Alvo de dardos com chapéu de formatura e livros, render 3D vibrante", imagem: "/ASSETS/estudos/concursos.jpg" }
+    ]
+  },
+  codigo: {
+    chip: "Código",
+    titulo: "Criar código",
+    subtitulo: "Descreva o programa, cole um trecho ou peça uma revisão. O resultado aparece aqui mesmo.",
+    placeholder: "Descreva o código ou cole um trecho",
+    icone: "#i-codigo",
+    tipo: "codigo",
+    opcoes: [
+      {
+        id: "linguagem",
+        rotulo: "Linguagem",
+        icone: "#i-codigo",
+        padrao: "javascript",
+        valores: [
+          ["javascript", "JavaScript"],
+          ["python", "Python"],
+          ["html", "HTML/CSS"],
+          ["sql", "SQL"],
+          ["outra", "Outra"]
+        ]
+      },
+      {
+        id: "tarefa",
+        rotulo: "Tarefa",
+        icone: "#i-spark",
+        padrao: "criar",
+        valores: [
+          ["criar", "Criar do zero"],
+          ["explicar", "Explicar"],
+          ["corrigir", "Corrigir"],
+          ["revisar", "Revisar"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "Landing page", sub: "Página moderna de vendas", prompt: "Crie uma landing page moderna e responsiva para um serviço de consultoria, com hero, benefícios, depoimentos e CTA." },
+      { rotulo: "API REST", sub: "Node.js + Express", prompt: "Crie uma API REST em Node.js com Express para cadastro de tarefas, com rotas CRUD, validação e tratamento de erros." },
+      { rotulo: "Jogo da velha", sub: "HTML, CSS e JS", prompt: "Crie um jogo da velha completo em HTML, CSS e JavaScript, com placar e botão de reiniciar." },
+      { rotulo: "SQL", sub: "Consultas e relatórios", prompt: "Escreva consultas SQL para listar vendas por mês, clientes mais ativos e ticket médio, com explicações." }
+    ]
+  },
+  tradutor: {
+    chip: "Tradutor",
+    titulo: "Traduzir textos",
+    subtitulo: "Cole o texto e escolha o idioma. A tradução mantém o tom e a formatação.",
+    placeholder: "Cole o texto que deseja traduzir",
+    icone: "#i-externo",
+    tipo: "texto",
+    opcoes: [
+      {
+        id: "idioma",
+        rotulo: "Idioma",
+        icone: "#i-externo",
+        padrao: "ingles",
+        valores: [
+          ["ingles", "Inglês"],
+          ["espanhol", "Espanhol"],
+          ["frances", "Francês"],
+          ["alemao", "Alemão"],
+          ["italiano", "Italiano"],
+          ["japones", "Japonês"]
+        ]
+      },
+      {
+        id: "registro",
+        rotulo: "Registro",
+        icone: "#i-livro",
+        padrao: "natural",
+        valores: [
+          ["natural", "Natural"],
+          ["formal", "Formal"],
+          ["literal", "Literal"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "E-mail", sub: "Português → inglês", prompt: "Prezados, gostaria de solicitar um orçamento para o fornecimento de insumos agrícolas em 2027." },
+      { rotulo: "Artigo", sub: "Trecho acadêmico", prompt: "A evapotranspiração de referência (ET0) representa a perda de água de uma superfície de referência e orienta o manejo da irrigação." },
+      { rotulo: "Legenda", sub: "Post para redes", prompt: "Novo episódio no ar! Hoje falamos sobre tecnologia no campo e produtividade." },
+      { rotulo: "Currículo", sub: "Resumo profissional", prompt: "Analista de dados com 5 anos de experiência em dashboards, automação de relatórios e modelagem preditiva." }
+    ]
+  },
+  reescritor: {
+    chip: "Reescritor",
+    titulo: "Reescrever textos",
+    subtitulo: "Mude o tom, encurte ou detalhe mantendo o significado original.",
+    placeholder: "Cole o texto que deseja reescrever",
+    icone: "#i-nova",
+    tipo: "texto",
+    opcoes: [
+      {
+        id: "tom",
+        rotulo: "Tom",
+        icone: "#i-nova",
+        padrao: "formal",
+        valores: [
+          ["formal", "Formal"],
+          ["casual", "Casual"],
+          ["persuasivo", "Persuasivo"],
+          ["tecnico", "Técnico"],
+          ["amigavel", "Amigável"]
+        ]
+      },
+      {
+        id: "tamanho",
+        rotulo: "Tamanho",
+        icone: "#i-formato",
+        padrao: "manter",
+        valores: [
+          ["manter", "Manter"],
+          ["encurtar", "Encurtar"],
+          ["expandir", "Expandir"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "Deixe formal", sub: "E-mail profissional", prompt: "Oi, preciso que você me mande o relatório até amanhã, valeu!" },
+      { rotulo: "Mais curto", sub: "Resumo direto", prompt: "Gostaria de informar que, devido a ajustes internos, o prazo de entrega foi alterado para a próxima sexta-feira." },
+      { rotulo: "Mais persuasivo", sub: "Texto de vendas", prompt: "Nosso software ajuda empresas a organizar tarefas e reduzir atrasos." },
+      { rotulo: "Para redes", sub: "Post leve", prompt: "Estamos lançando uma nova funcionalidade de relatórios automáticos no aplicativo." }
+    ]
+  },
+  resumidor: {
+    chip: "Resumidor",
+    titulo: "Resumir textos",
+    subtitulo: "Transforme textos longos em tópicos, parágrafos ou uma tabela objetiva.",
+    placeholder: "Cole o texto que deseja resumir",
+    icone: "#i-livro",
+    tipo: "texto",
+    opcoes: [
+      {
+        id: "formato",
+        rotulo: "Formato",
+        icone: "#i-formato",
+        padrao: "topicos",
+        valores: [
+          ["topicos", "Tópicos"],
+          ["paragrafo", "Parágrafo"],
+          ["tabela", "Tabela"]
+        ]
+      },
+      {
+        id: "tamanho",
+        rotulo: "Tamanho",
+        icone: "#i-proporcao",
+        padrao: "medio",
+        valores: [
+          ["curto", "Curto"],
+          ["medio", "Médio"],
+          ["detalhado", "Detalhado"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "Resumo em tópicos", sub: "Notícia longa", prompt: "Na última semana, o setor de tecnologia apresentou avanços importantes em modelos de linguagem, com novos lançamentos focados em eficiência energética, redução de custos e integração com ferramentas corporativas." },
+      { rotulo: "Resumo executivo", sub: "Relatório", prompt: "O relatório apresenta os resultados do trimestre, com crescimento de receita, redução de custos operacionais e novos investimentos em infraestrutura e treinamento." },
+      { rotulo: "Fichamento", sub: "Texto de estudo", prompt: "A fotossíntese converte energia luminosa em energia química, produzindo glicose a partir de água e dióxido de carbono, liberando oxigênio no processo." },
+      { rotulo: "Ata de reunião", sub: "Notas soltas", prompt: "Reunião de segunda: revisar cronograma, contratar fornecedor, ajustar orçamento de marketing e marcar treinamento da equipe para o dia 12." }
+    ]
+  },
+  email: {
+    chip: "E-mail",
+    titulo: "Escrever e-mails",
+    subtitulo: "Descreva o contexto e receba assunto, corpo e assinatura prontos.",
+    placeholder: "Descreva o e-mail que precisa escrever",
+    icone: "#i-chat",
+    tipo: "texto",
+    opcoes: [
+      {
+        id: "tom",
+        rotulo: "Tom",
+        icone: "#i-nova",
+        padrao: "profissional",
+        valores: [
+          ["profissional", "Profissional"],
+          ["amigavel", "Amigável"],
+          ["formal", "Formal"],
+          ["curto", "Curto"]
+        ]
+      },
+      {
+        id: "idioma",
+        rotulo: "Idioma",
+        icone: "#i-externo",
+        padrao: "portugues",
+        valores: [
+          ["portugues", "Português"],
+          ["ingles", "Inglês"],
+          ["espanhol", "Espanhol"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "Orçamento", sub: "Pedido comercial", prompt: "Pedir orçamento de insumos agrícolas para 2027, com prazo de resposta até sexta." },
+      { rotulo: "Cobrança", sub: "Follow-up educado", prompt: "Cobrar um cliente sobre pagamento pendente da fatura de outubro, de forma educada." },
+      { rotulo: "Desculpas", sub: "Atraso na entrega", prompt: "Avisar um cliente sobre um atraso de dois dias na entrega e propor compensação." },
+      { rotulo: "Follow-up", sub: "Depois de reunião", prompt: "Resumir o que foi combinado na reunião de ontem e confirmar os próximos passos." }
+    ]
+  },
+  flashcards: {
+    chip: "Flashcards",
+    titulo: "Criar flashcards",
+    subtitulo: "Transforme um conteúdo em cartões com respostas para escolher e corrigir.",
+    placeholder: "Cole o conteúdo que deseja estudar",
+    icone: "#i-spark",
+    tipo: "texto",
+    opcoes: [
+      {
+        id: "modo",
+        rotulo: "Modo",
+        icone: "#i-caixa",
+        padrao: "escolha",
+        valores: [
+          ["escolha", "Escolha múltipla"],
+          ["classico", "Clássico"]
+        ]
+      },
+      {
+        id: "quantidade",
+        rotulo: "Cartões",
+        icone: "#i-caixa",
+        padrao: "10",
+        valores: [
+          ["5", "5"],
+          ["10", "10"],
+          ["15", "15"]
+        ]
+      },
+      {
+        id: "nivel",
+        rotulo: "Nível",
+        icone: "#i-livro",
+        padrao: "intermediario",
+        valores: [
+          ["basico", "Básico"],
+          ["intermediario", "Intermediário"],
+          ["avancado", "Avançado"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "História", sub: "Brasil República", prompt: "República Velha, política do café com leite, Revolução de 1930 e Era Vargas." },
+      { rotulo: "Biologia", sub: "Genética", prompt: "DNA, RNA, transcrição, tradução e leis de Mendel." },
+      { rotulo: "Inglês", sub: "Verbos irregulares", prompt: "Lista de verbos irregulares comuns em inglês com passado e particípio." },
+      { rotulo: "Concursos", sub: "Direito", prompt: "Princípios da administração pública e conceitos de atos administrativos." }
+    ]
+  },
+  quiz: {
+    chip: "Quiz",
+    titulo: "Criar quiz",
+    subtitulo: "Gere perguntas de múltipla escolha com gabarito comentado.",
+    placeholder: "Cole o conteúdo ou descreva o tema do quiz",
+    icone: "#i-livro",
+    tipo: "texto",
+    opcoes: [
+      {
+        id: "quantidade",
+        rotulo: "Perguntas",
+        icone: "#i-caixa",
+        padrao: "5",
+        valores: [
+          ["5", "5"],
+          ["10", "10"],
+          ["15", "15"]
+        ]
+      },
+      {
+        id: "dificuldade",
+        rotulo: "Dificuldade",
+        icone: "#i-spark",
+        padrao: "medio",
+        valores: [
+          ["facil", "Fácil"],
+          ["medio", "Médio"],
+          ["dificil", "Difícil"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "Matemática", sub: "Funções e gráficos", prompt: "Função afim, função quadrática, domínio, imagem e gráficos." },
+      { rotulo: "Atualidades", sub: "Tecnologia", prompt: "Inteligência artificial, privacidade de dados e transformação digital." },
+      { rotulo: "Português", sub: "Interpretação", prompt: "Interpretação de texto, figuras de linguagem e coesão." },
+      { rotulo: "Lógica", sub: "Raciocínio", prompt: "Sequências, proposições e problemas de raciocínio lógico." }
+    ]
+  },
+  gramatica: {
+    chip: "Gramática",
+    titulo: "Corrigir textos",
+    subtitulo: "Corrija gramática, ortografia e clareza com a lista de alterações.",
+    placeholder: "Cole o texto que deseja corrigir",
+    icone: "#i-nova",
+    tipo: "texto",
+    opcoes: [
+      {
+        id: "estilo",
+        rotulo: "Estilo",
+        icone: "#i-nova",
+        padrao: "revisao",
+        valores: [
+          ["revisao", "Revisão leve"],
+          ["reescrita", "Reescrita"]
+        ]
+      },
+      {
+        id: "registro",
+        rotulo: "Registro",
+        icone: "#i-livro",
+        padrao: "neutro",
+        valores: [
+          ["neutro", "Neutro"],
+          ["formal", "Formal"],
+          ["casual", "Casual"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "Revisar e-mail", sub: "Texto rápido", prompt: "Oi equipe, segue em anexo o relatorio que voces pediram, qualquer coisa me avisem." },
+      { rotulo: "Texto acadêmico", sub: "Artigo", prompt: "A pesquisa foi realizada com base em dados coletados durante o periodo de 2024, onde foram analisados diferentes variaveis." },
+      { rotulo: "Post para redes", sub: "Legenda", prompt: "Hoje é um dia muito especial pra gente, porque finalmente lançamos nossa nova plataforma!!" },
+      { rotulo: "Carta", sub: "Formal", prompt: "Venho por meio desta solicitar a revisão do contrato assinado no mês passado, pois houveram mudanças no escopo." }
+    ]
+  }
+};
+
+const GRADIENTES_ESTUDIO = [
+  "linear-gradient(150deg, rgba(59, 130, 246, 0.92), rgba(34, 211, 167, 0.72))",
+  "linear-gradient(150deg, rgba(245, 217, 10, 0.9), rgba(251, 95, 122, 0.72))",
+  "linear-gradient(150deg, rgba(139, 92, 246, 0.92), rgba(59, 130, 246, 0.72))",
+  "linear-gradient(150deg, rgba(34, 211, 167, 0.92), rgba(16, 185, 129, 0.72))"
+];
+
+const TAMANHOS_IMAGEM = {
+  quadrado: [1024, 1024],
+  paisagem: [1280, 720],
+  retrato: [720, 1280],
+  classico: [1152, 864],
+  vertical: [864, 1152]
+};
+
+const ESTILOS_IMAGEM = {
+  fotorrealista: "fotografia hiper-realista, iluminação cinematográfica, riqueza de detalhes",
+  ilustracao: "ilustração digital vibrante, traços limpos, cores saturadas",
+  anime: "arte estilo anime, cores vivas, composição dinâmica",
+  "3d": "render 3D com materiais suaves e iluminação de estúdio"
+};
+
+function renderEstudio() {
+  const chave = ESTUDIO_TOOLS[estado.estudioTool] ? estado.estudioTool : "imagens";
+  estado.estudioTool = chave;
+  const meta = ESTUDIO_TOOLS[chave];
+
+  estado.estudioOpcoes = {};
+  for (const opcao of meta.opcoes) estado.estudioOpcoes[opcao.id] = opcao.padrao;
+  estado.estudioUltimo = null;
+  estado.estudioGerando = false;
+  estado.estudioAbort?.abort?.();
+  estado.estudioAbort = null;
+
+  $("studio-titulo").textContent = meta.titulo;
+  $("studio-subtitulo").textContent = meta.subtitulo;
+  $("studio-badge-uso").setAttribute("href", meta.icone);
+  $("studio-modo-uso").setAttribute("href", meta.icone);
+  $("studio-modo-texto").textContent = meta.chip;
+
+  const entrada = $("studio-input");
+  entrada.value = "";
+  entrada.placeholder = meta.placeholder;
+  entrada.style.height = "auto";
+
+  const resultado = $("studio-result");
+  resultado.hidden = true;
+  resultado.innerHTML = "";
+  $("studio-tools-menu").hidden = true;
+  $("studio-attach-menu").hidden = true;
+  $("studio-enviar").disabled = true;
+
+  renderStudioOpcoes(meta);
+  renderStudioGaleria(meta);
+  renderStudioToolsMenu();
+  renderStudioModelos();
+  atualizarNav();
+}
+
+function abrirEstudioTool(chave) {
+  if (!ESTUDIO_TOOLS[chave]) return;
+  estado.estudioTool = chave;
+  renderEstudio();
+}
+
+function renderStudioOpcoes(meta) {
+  $("studio-options").innerHTML = meta.opcoes
+    .map((opcao) => {
+      const atual = estado.estudioOpcoes[opcao.id];
+      const rotuloAtual = opcao.valores.find(([valor]) => valor === atual)?.[1] || atual;
+      return `<div class="studio-opt" data-opt="${opcao.id}">
+        <button type="button" class="studio-opt-btn" data-opt-toggle="${opcao.id}" aria-haspopup="listbox" aria-expanded="false">
+          <svg class="ico"><use href="${opcao.icone}" /></svg>
+          <span class="rotulo">${escaparHtml(opcao.rotulo)}</span>
+          <span class="valor" data-opt-valor="${opcao.id}">${escaparHtml(rotuloAtual)}</span>
+          <svg class="ico chev"><use href="#i-chevron" /></svg>
+        </button>
+        <div class="studio-opt-menu" data-opt-menu="${opcao.id}" role="listbox" hidden>
+          ${opcao.valores
+            .map(
+              ([valor, rotulo]) =>
+                `<button type="button" role="option" data-opt-escolher="${opcao.id}" data-valor="${valor}" class="${valor === atual ? "ativo" : ""}">${escaparHtml(rotulo)}</button>`
+            )
+            .join("")}
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+function renderStudioGaleria(meta) {
+  $("studio-gallery").innerHTML = meta.exemplos
+    .map((exemplo, indice) => {
+      if (exemplo.imagem) {
+        return `<button type="button" class="studio-tile" data-exemplo="${indice}" title="${escaparHtml(exemplo.prompt)}">
+          <img src="${exemplo.imagem}" alt="" loading="lazy" />
+          <span class="tile-label">${escaparHtml(exemplo.rotulo)}</span>
+        </button>`;
+      }
+      return `<button type="button" class="studio-tile textual" data-exemplo="${indice}" title="${escaparHtml(exemplo.prompt)}" style="background:${GRADIENTES_ESTUDIO[indice % GRADIENTES_ESTUDIO.length]}">
+        <svg class="ico tile-ico"><use href="${meta.icone}" /></svg>
+        <span class="tile-label">${escaparHtml(exemplo.rotulo)}</span>
+        <small>${escaparHtml(exemplo.sub || "")}</small>
+      </button>`;
+    })
+    .join("");
+}
+
+function renderStudioToolsMenu() {
+  $("studio-tools-menu").innerHTML = Object.entries(ESTUDIO_TOOLS)
+    .map(
+      ([chave, meta]) => `<button type="button" role="menuitem" class="studio-tool-item ${chave === estado.estudioTool ? "ativo" : ""}" data-estudio-tool="${chave}">
+        <svg class="ico"><use href="${meta.icone}" /></svg>
+        <span><strong>${escaparHtml(meta.chip)}</strong><small>${escaparHtml(meta.titulo)}</small></span>
+      </button>`
+    )
+    .join("");
+}
+
+function renderStudioModelos() {
+  const menu = $("studio-modelo-menu");
+  const nome = $("studio-modelo-nome");
+  if (!menu || !nome) return;
+  if (estado.estudioTool === "imagens") {
+    const lista = modelosImagem();
+    if (!lista.some((m) => m.id === estado.modeloImagem)) {
+      estado.modeloImagem = lista[0]?.id || "agnes-image-2.5-flash:free";
+    }
+    menu.innerHTML = menuModelosImagemHtml();
+    nome.textContent = nomeModeloImagem(estado.modeloImagem);
+    return;
+  }
+  menu.innerHTML = menuModelosHtml();
+  nome.textContent = nomeModelo(estado.modelo);
+}
+
+function ajustarAlturaStudio() {
+  const area = $("studio-input");
+  if (!area) return;
+  area.style.height = "auto";
+  area.style.height = `${Math.min(area.scrollHeight, 190)}px`;
+}
+
+function atualizarStudioEnviar() {
+  const botao = $("studio-enviar");
+  if (!botao) return;
+  const vazio = !$("studio-input").value.trim();
+  botao.disabled = vazio || estado.estudioGerando;
+}
+
+function executarEstudioGeral() {
+  if (estado.estudioGerando) return;
+  const chave = estado.estudioTool;
+  const meta = ESTUDIO_TOOLS[chave];
+  if (!meta) return;
+  const texto = $("studio-input").value.trim();
+  if (!texto) {
+    toast(chave === "imagens" ? "Descreva a imagem que deseja criar." : "Descreva o que você quer criar.");
+    $("studio-input").focus();
+    return;
+  }
+  if (chave === "imagens") gerarImagemEstudio(texto, meta);
+  else gerarTextoEstudio(texto, meta, chave);
+}
+
+function rotuloOpcaoEstudio(meta, id) {
+  const valor = estado.estudioOpcoes[id];
+  return meta.opcoes.find((opcao) => opcao.id === id)?.valores.find(([v]) => v === valor)?.[1] || valor || "";
+}
+
+function instrucaoEstudio(chave, meta) {
+  const base =
+    "Você é o WillIAn, assistente de IA da W3Labs. Responda em português do Brasil, em Markdown bem formatado, sem inventar dados.";
+  if (chave === "codigo") {
+    return `${base} Você é um engenheiro de software sênior. Tarefa: ${rotuloOpcaoEstudio(meta, "tarefa").toLowerCase()} em ${rotuloOpcaoEstudio(meta, "linguagem")}. Escreva o código em blocos com a linguagem marcada e explique em poucas linhas logo depois.`;
+  }
+  if (chave === "tradutor") {
+    const idioma = rotuloOpcaoEstudio(meta, "idioma");
+    return `${base} Traduza o texto do usuário para ${idioma}, com registro ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Entregue a tradução e, se necessário, notas curtas de adaptação.`;
+  }
+  if (chave === "reescritor") {
+    const tamanho = { manter: "mantendo o tamanho", encurtar: "mais curto", expandir: "mais detalhado" }[estado.estudioOpcoes.tamanho] || "";
+    return `${base} Reescreva o texto do usuário em tom ${rotuloOpcaoEstudio(meta, "tom").toLowerCase()}, ${tamanho}. Preserve o significado original.`;
+  }
+  if (chave === "resumidor") {
+    return `${base} Resuma o texto do usuário em formato de ${rotuloOpcaoEstudio(meta, "formato").toLowerCase()}, tamanho ${rotuloOpcaoEstudio(meta, "tamanho").toLowerCase()}.`;
+  }
+  if (chave === "email") {
+    return `${base} Escreva um e-mail em ${rotuloOpcaoEstudio(meta, "idioma")} com tom ${rotuloOpcaoEstudio(meta, "tom").toLowerCase()}. Inclua assunto, saudação, corpo objetivo e assinatura.`;
+  }
+  if (chave === "flashcards") {
+    const quantidade = rotuloOpcaoEstudio(meta, "quantidade");
+    const nivel = rotuloOpcaoEstudio(meta, "nivel").toLowerCase();
+    if (estado.estudioOpcoes.modo === "escolha") {
+      return `${base} Gere ${quantidade} flashcards de múltipla escolha no nível ${nivel} sobre o conteúdo do usuário. Responda APENAS com um JSON válido, sem crases de código e sem qualquer texto antes ou depois, no formato exato: [{"pergunta":"...","opcoes":["...","...","...","..."],"correta":0,"explicacao":"..."}]. Cada cartão deve ter exatamente 4 opções curtas e plausíveis, com apenas uma correta; "correta" é o índice da opção correta (0 a 3); "explicacao" justifica a resposta em uma frase. Varie a posição da alternativa correta entre os cartões.`;
+    }
+    return `${base} Gere ${quantidade} flashcards no nível ${nivel} sobre o conteúdo do usuário. Use uma tabela Markdown com as colunas Pergunta e Resposta.`;
+  }
+  if (chave === "quiz") {
+    return `${base} Crie ${rotuloOpcaoEstudio(meta, "quantidade")} perguntas de múltipla escolha no nível ${rotuloOpcaoEstudio(meta, "dificuldade").toLowerCase()} sobre o conteúdo do usuário. Mostre o gabarito comentado no final.`;
+  }
+  if (chave === "gramatica") {
+    const estilo = { revisao: "revisão leve, mantendo a voz do autor", reescrita: "reescrita completa para maior clareza" }[estado.estudioOpcoes.estilo] || "";
+    return `${base} Corrija gramática, ortografia e clareza do texto do usuário (${estilo}), com registro ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Mostre a versão corrigida e uma lista curta de alterações.`;
+  }
+  return base;
+}
+
+async function gerarImagemEstudio(texto) {
+  if (estado.estudioGerando) return;
+  const [largura, altura] = TAMANHOS_IMAGEM[estado.estudioOpcoes.proporcao] || TAMANHOS_IMAGEM.quadrado;
+  const estilo = ESTILOS_IMAGEM[estado.estudioOpcoes.formato] || ESTILOS_IMAGEM.fotorrealista;
+  const promptFinal = `${texto}. ${estilo}`;
+  const modelo = estado.modeloImagem;
+
+  const caixa = $("studio-result");
+  caixa.hidden = false;
+  caixa.innerHTML = `<article class="studio-card">
+    <div class="studio-img-wrap gerando" id="studio-img-wrap">
+      <img id="studio-img" alt="${escaparHtml(texto)}" />
+    </div>
+    <footer class="studio-card-foot">
+      <span class="studio-card-tag">${escaparHtml(nomeModeloImagem(modelo))} · ${largura}×${altura}</span>
+      <div class="studio-card-btns">
+        <button type="button" data-studio-acao="variacao"><svg class="ico"><use href="#i-atualizar" /></svg>Nova variação</button>
+        <button type="button" data-studio-acao="abrir-imagem"><svg class="ico"><use href="#i-baixar" /></svg>Abrir imagem</button>
+      </div>
+    </footer>
+  </article>`;
+
+  const imagem = $("studio-img");
+  const moldura = $("studio-img-wrap");
+  estado.estudioUltimo = { chave: "imagens", prompt: texto, url: "", largura, altura, modelo };
+  estado.estudioGerando = true;
+  estado.estudioAbort?.abort?.();
+  const controlador = new AbortController();
+  estado.estudioAbort = controlador;
+  const sinal = controlador.signal;
+  atualizarStudioEnviar();
+
+  try {
+    const dados = unoRouter?.gerarImagemUnoRouter
+      ? await unoRouter.gerarImagemUnoRouter(promptFinal, modelo, { width: largura, height: altura, signal: sinal })
+      : await (async () => {
+          const resposta = await fetch("/api/imagem", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ prompt: promptFinal, model: modelo, width: largura, height: altura }),
+            signal: sinal
+          });
+          const corpo = await resposta.json().catch(() => ({}));
+          if (!resposta.ok) {
+            const erro = new Error(corpo.erro || `Falha ao gerar imagem (HTTP ${resposta.status}).`);
+            erro.codigo = corpo.codigo || "";
+            erro.link = corpo.link || "";
+            throw erro;
+          }
+          return corpo;
+        })();
+
+    const url = dados?.url;
+    if (!url) throw new Error("A UnoRouter não retornou uma imagem válida.");
+    if (sinal.aborted) return;
+
+    const provedorUsado = dados?.provedor || "UnoRouter";
+    if (provedorUsado !== "UnoRouter") {
+      const tag = caixa.querySelector(".studio-card-tag");
+      if (tag) tag.textContent = `${provedorUsado} · ${largura}×${altura}`;
+    }
+
+    estado.estudioUltimo = { chave: "imagens", prompt: texto, url, largura, altura, modelo };
+    let finalizada = false;
+    const finalizar = () => {
+      if (finalizada) return;
+      finalizada = true;
+      moldura.classList.remove("gerando");
+      if (estado.estudioAbort === controlador) {
+        estado.estudioGerando = false;
+        estado.estudioAbort = null;
+        atualizarStudioEnviar();
+      }
+      if (estado.estudioUltimo?.url !== url) return;
+      if (!/^https?:/i.test(url)) {
+        toast("Imagem gerada. Use Abrir imagem para salvar em arquivo.");
+        return;
+      }
+      adicionarCriacao({
+        tipo: "imagem",
+        ferramenta: "imagens",
+        titulo: texto.replace(/\s+/g, " ").slice(0, 70),
+        prompt: texto,
+        url,
+        largura,
+        altura,
+        modelo
+      });
+      toast(
+        provedorUsado === "UnoRouter"
+          ? "Imagem gerada e salva na Biblioteca."
+          : `UnoRouter indisponível agora; imagem gerada com ${provedorUsado} e salva na Biblioteca.`
+      );
+    };
+
+    imagem.addEventListener("load", finalizar, { once: true });
+    imagem.addEventListener(
+      "error",
+      () => {
+        moldura.classList.remove("gerando");
+        moldura.innerHTML = `<p class="studio-erro">O gerador gratuito de imagens está limitando os pedidos agora. Aguarde alguns segundos e clique em Nova variação.</p>`;
+        if (estado.estudioAbort === controlador) {
+          estado.estudioGerando = false;
+          estado.estudioAbort = null;
+          atualizarStudioEnviar();
+        }
+      },
+      { once: true }
+    );
+
+    imagem.src = url;
+    if (imagem.complete && imagem.naturalWidth) finalizar();
+  } catch (erro) {
+    if (erro?.name === "AbortError") {
+      caixa.hidden = true;
+      caixa.innerHTML = "";
+      return;
+    }
+    moldura.classList.remove("gerando");
+    const link = erro?.link
+      ? ` <a href="${escaparHtml(erro.link)}" target="_blank" rel="noopener">Ajustar consentimentos</a>`
+      : "";
+    moldura.innerHTML = `<p class="studio-erro">${escaparHtml(erro?.message || "Não foi possível gerar a imagem agora.")}${link}</p>`;
+    toast("Não foi possível gerar a imagem.");
+  } finally {
+    if (estado.estudioAbort === controlador) {
+      estado.estudioGerando = false;
+      estado.estudioAbort = null;
+      atualizarStudioEnviar();
+    }
+  }
+}
+
+const LETRAS_FLASHCARD = "ABCDEFGH";
+
+function parsearFlashcards(texto) {
+  const bruto = String(texto || "")
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/```\s*$/, "")
+    .trim();
+  const inicio = bruto.indexOf("[");
+  const fim = bruto.lastIndexOf("]");
+  if (inicio === -1 || fim <= inicio) return [];
+  let lista;
+  try {
+    lista = JSON.parse(bruto.slice(inicio, fim + 1));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(lista)) return [];
+  const cartoes = [];
+  for (const item of lista) {
+    if (!item || typeof item !== "object") continue;
+    const pergunta = String(item.pergunta || "").trim();
+    const opcoes = Array.isArray(item.opcoes)
+      ? item.opcoes.map((opcao) => String(opcao || "").trim()).filter(Boolean)
+      : [];
+    const correta = Number(item.correta);
+    if (!pergunta || opcoes.length < 2) continue;
+    if (!Number.isInteger(correta) || correta < 0 || correta >= opcoes.length) continue;
+    cartoes.push({
+      pergunta,
+      opcoes,
+      correta,
+      explicacao: String(item.explicacao || "").trim()
+    });
+  }
+  return cartoes;
+}
+
+function embaralharFlashcard(cartao) {
+  const indices = cartao.opcoes.map((_, indice) => indice);
+  for (let i = indices.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [indices[i], indices[j]] = [indices[j], indices[i]];
+  }
+  return {
+    pergunta: cartao.pergunta,
+    explicacao: cartao.explicacao,
+    opcoes: indices.map((indice) => cartao.opcoes[indice]),
+    correta: indices.indexOf(cartao.correta)
+  };
+}
+
+function renderFlashcardsQuiz(cartoes) {
+  const cards = cartoes
+    .map(
+      (cartao, indice) => `<article class="flash-card" data-flash-index="${indice}" data-correta="${cartao.correta}">
+        <div class="flash-card-topo">
+          <span class="flash-num">Cartão ${indice + 1}</span>
+          <span class="flash-resultado" aria-live="polite"></span>
+        </div>
+        <h3 class="flash-pergunta">${escaparHtml(cartao.pergunta)}</h3>
+        <div class="flash-opcoes">
+          ${cartao.opcoes
+            .map(
+              (opcao, opcaoIndice) => `<button type="button" class="flash-opt" data-flash-opcao="${opcaoIndice}">
+                <span class="flash-letra">${LETRAS_FLASHCARD[opcaoIndice] || opcaoIndice + 1}</span>
+                <span class="flash-texto">${escaparHtml(opcao)}</span>
+              </button>`
+            )
+            .join("")}
+        </div>
+        ${
+          cartao.explicacao
+            ? `<p class="flash-explica" hidden>${escaparHtml(cartao.explicacao)}</p>`
+            : ""
+        }
+      </article>`
+    )
+    .join("");
+
+  return `<div class="flash-quiz">
+    <div class="flash-placar">
+      <span><strong data-flash-acertos>0</strong> acertos em <strong>${cartoes.length}</strong> cartões</span>
+      <button type="button" class="flash-reiniciar" data-flash-acao="reiniciar">Reiniciar</button>
+    </div>
+    <div class="flash-lista">${cards}</div>
+  </div>`;
+}
+
+function textoFlashcards(cartoes) {
+  return cartoes
+    .map(
+      (cartao, indice) =>
+        `${indice + 1}. ${cartao.pergunta}\nResposta correta: ${cartao.opcoes[cartao.correta]}${
+          cartao.explicacao ? `\nExplicação: ${cartao.explicacao}` : ""
+        }`
+    )
+    .join("\n\n");
+}
+
+function responderFlashcard(botao) {
+  const cartao = botao.closest(".flash-card");
+  if (!cartao || cartao.dataset.respondido === "1") return;
+  const correta = Number(cartao.dataset.correta);
+  const escolhida = Number(botao.dataset.flashOpcao);
+  const acertou = escolhida === correta;
+  cartao.dataset.respondido = "1";
+  cartao.classList.add("respondido", acertou ? "acertou" : "errou");
+  cartao.querySelectorAll("[data-flash-opcao]").forEach((opcao, indice) => {
+    opcao.disabled = true;
+    if (indice === correta) opcao.classList.add("correta");
+    else if (indice === escolhida) opcao.classList.add("errada");
+  });
+  const resultado = cartao.querySelector(".flash-resultado");
+  if (resultado) {
+    resultado.textContent = acertou ? "Acertou" : "Errou";
+    resultado.classList.add(acertou ? "ok" : "nao");
+  }
+  const explicacao = cartao.querySelector(".flash-explica");
+  if (explicacao) explicacao.hidden = false;
+  atualizarPlacarFlashcards();
+}
+
+function atualizarPlacarFlashcards() {
+  const placar = document.querySelector("[data-flash-acertos]");
+  if (!placar) return;
+  placar.textContent = document.querySelectorAll("#studio-result .flash-card.acertou").length;
+}
+
+function reiniciarFlashcards() {
+  document.querySelectorAll("#studio-result .flash-card").forEach((cartao) => {
+    delete cartao.dataset.respondido;
+    cartao.classList.remove("respondido", "acertou", "errou");
+    const resultado = cartao.querySelector(".flash-resultado");
+    if (resultado) {
+      resultado.textContent = "";
+      resultado.classList.remove("ok", "nao");
+    }
+    cartao.querySelectorAll("[data-flash-opcao]").forEach((opcao) => {
+      opcao.disabled = false;
+      opcao.classList.remove("correta", "errada");
+    });
+    const explicacao = cartao.querySelector(".flash-explica");
+    if (explicacao) explicacao.hidden = true;
+  });
+  atualizarPlacarFlashcards();
+}
+
+async function gerarTextoEstudio(texto, meta, chave) {
+  const modoEscolha = chave === "flashcards" && estado.estudioOpcoes.modo === "escolha";
+  const caixa = $("studio-result");
+  caixa.hidden = false;
+  caixa.innerHTML = `<article class="studio-card">
+    <header class="studio-card-head">
+      <span class="studio-card-tag">${escaparHtml(meta.chip)}</span>
+      <span class="studio-card-status gerando" id="studio-status">Gerando</span>
+    </header>
+    <div class="md studio-md" id="studio-saida"><p class="empty-note">${modoEscolha ? "Preparando os cartões com alternativas…" : "Preparando a resposta…"}</p></div>
+    <footer class="studio-card-foot" id="studio-foot" hidden>
+      <span class="studio-card-tag" id="studio-modelo-tag">${escaparHtml(nomeModelo(estado.modelo))}</span>
+      <div class="studio-card-btns">
+        <button type="button" data-studio-acao="copiar"><svg class="ico"><use href="#i-copiar" /></svg>Copiar</button>
+        <button type="button" data-studio-acao="canvas"><svg class="ico"><use href="#i-canvas" /></svg>Canvas</button>
+        <button type="button" data-studio-acao="regenerar"><svg class="ico"><use href="#i-atualizar" /></svg>Regenerar</button>
+      </div>
+    </footer>
+  </article>`;
+
+  const saida = $("studio-saida");
+  const status = $("studio-status");
+  const promptFinal = montarPromptComAnexos(texto).trim() || texto;
+  limparAnexos();
+
+  estado.estudioGerando = true;
+  estado.estudioAbort?.abort?.();
+  const controlador = new AbortController();
+  estado.estudioAbort = controlador;
+  atualizarStudioEnviar();
+
+  const onChunk = modoEscolha
+    ? () => {}
+    : (delta, completo) => {
+        saida.innerHTML = renderizarMarkdown(completo || delta);
+        saida.scrollTop = saida.scrollHeight;
+      };
+
+  try {
+    const opcoes = {
+      systemInstruction: instrucaoEstudio(chave, meta),
+      signal: controlador.signal,
+      reasoningLevel: "Alto"
+    };
+    const resultado = unoRouter
+      ? await unoRouter.enviarChatUnoRouterStream(promptFinal, estado.modelo, [], onChunk, opcoes)
+      : await enviarChatLegado(promptFinal, [], onChunk, controlador.signal);
+
+    if (controlador.signal.aborted) return;
+    const resposta = (resultado?.texto || "").trim();
+    let cartoes = [];
+    let textoResultado = resposta;
+    if (modoEscolha) {
+      cartoes = parsearFlashcards(resposta).map(embaralharFlashcard);
+      if (cartoes.length) {
+        textoResultado = textoFlashcards(cartoes);
+        saida.classList.add("studio-md-flash");
+        saida.innerHTML = renderFlashcardsQuiz(cartoes);
+      }
+    }
+    if (!cartoes.length) {
+      saida.innerHTML = renderizarMarkdown(resposta) || `<p class="empty-note">Sem resposta textual.</p>`;
+    }
+    status.classList.remove("gerando");
+    status.textContent = "Concluído";
+    $("studio-foot").hidden = false;
+    estado.estudioUltimo = { chave, prompt: texto, texto: textoResultado };
+
+    if (resposta) {
+      adicionarCriacao({
+        tipo: chave === "codigo" ? "codigo" : "texto",
+        ferramenta: chave,
+        titulo: texto.replace(/\s+/g, " ").slice(0, 70),
+        prompt: texto,
+        texto: textoResultado.slice(0, 20000)
+      });
+      toast(
+        cartoes.length
+          ? `${cartoes.length} flashcards prontos. Escolha uma resposta em cada cartão.`
+          : modoEscolha
+            ? "As alternativas não foram montadas; cartões exibidos em texto."
+            : "Resultado salvo na Biblioteca."
+      );
+    }
+  } catch (erro) {
+    if (erro?.name === "AbortError") return;
+    status.classList.remove("gerando");
+    status.textContent = "Falhou";
+    saida.innerHTML = `<p class="studio-erro">${escaparHtml(erro?.message || "Não foi possível gerar agora. Tente novamente.")}</p>`;
+  } finally {
+    if (estado.estudioAbort === controlador) {
+      estado.estudioGerando = false;
+      estado.estudioAbort = null;
+      atualizarStudioEnviar();
+    }
+  }
+}
+
+/* ========================= Biblioteca ========================= */
+
+function chaveBiblioteca() {
+  return `willian_biblioteca_${estado.usuario?.uid || "local"}`;
+}
+
+function carregarBiblioteca() {
+  try {
+    const bruto = JSON.parse(localStorage.getItem(chaveBiblioteca()) || "[]");
+    estado.biblioteca = Array.isArray(bruto) ? bruto : [];
+  } catch {
+    estado.biblioteca = [];
+  }
+}
+
+function salvarBiblioteca() {
+  try {
+    localStorage.setItem(chaveBiblioteca(), JSON.stringify(estado.biblioteca.slice(0, 60)));
+  } catch {
+    /* armazenamento cheio: ignora */
+  }
+}
+
+function adicionarCriacao(criacao) {
+  estado.biblioteca.unshift({ id: idUnico(), criadoEm: Date.now(), ...criacao });
+  if (estado.biblioteca.length > 60) estado.biblioteca.length = 60;
+  salvarBiblioteca();
+  if (estado.view === "biblioteca") renderBiblioteca();
+}
+
+function apagarCriacao(id) {
+  estado.biblioteca = estado.biblioteca.filter((criacao) => criacao.id !== id);
+  salvarBiblioteca();
+  renderBiblioteca();
+}
+
+function limparBiblioteca() {
+  if (!estado.biblioteca.length) {
+    toast("A Biblioteca já está vazia.");
+    return;
+  }
+  if (!window.confirm("Apagar todas as criações da Biblioteca?")) return;
+  estado.biblioteca = [];
+  salvarBiblioteca();
+  renderBiblioteca();
+  toast("Biblioteca limpa.");
+}
+
+function formatarDataCriacao(ts) {
+  return new Date(ts).toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+function renderBiblioteca() {
+  const filtro = estado.bibFiltro || "tudo";
+  document.querySelectorAll("[data-bib-filtro]").forEach((aba) => {
+    aba.classList.toggle("active", aba.dataset.bibFiltro === filtro);
+  });
+
+  const itens = estado.biblioteca.filter((criacao) => filtro === "tudo" || criacao.tipo === filtro);
+  const grade = $("bib-grid");
+
+  if (!itens.length) {
+    const vazio =
+      filtro === "tudo"
+        ? "Crie imagens, códigos e textos no Estúdio IA e eles aparecem aqui."
+        : "Nada neste filtro ainda. Gere algo novo no Estúdio IA.";
+    grade.innerHTML = `<div class="bib-empty">
+      <svg class="ico"><use href="#i-pasta" /></svg>
+      <h2>Nada por aqui ainda</h2>
+      <p>${escaparHtml(vazio)}</p>
+      <button type="button" class="primary-btn" data-bib-abrir-estudio>Abrir Estúdio IA</button>
+    </div>`;
+    return;
+  }
+
+  grade.innerHTML = itens
+    .map((criacao) => {
+      const ehImagem = criacao.tipo === "imagem";
+      const rotuloTipo = ehImagem ? "Imagem" : criacao.tipo === "codigo" ? "Código" : "Texto";
+      const icone = ehImagem ? "#i-canvas" : criacao.tipo === "codigo" ? "#i-codigo" : "#i-livro";
+      const miniatura = ehImagem
+        ? `<img src="${escaparHtml(criacao.url)}" alt="" loading="lazy" />`
+        : `<span class="bib-excerto">${escaparHtml((criacao.texto || criacao.prompt || "").slice(0, 320))}</span>`;
+      return `<article class="bib-card" data-bib-id="${criacao.id}">
+        <button type="button" class="bib-thumb ${ehImagem ? "" : "bib-thumb-texto"}" data-bib-abrir="${criacao.id}" aria-label="Abrir criação">
+          ${ehImagem ? miniatura : `<svg class="ico"><use href="${icone}" /></svg>${miniatura}`}
+        </button>
+        <button type="button" class="bib-del" data-bib-apagar="${criacao.id}" aria-label="Apagar criação" title="Apagar">
+          <svg class="ico"><use href="#i-lixeira" /></svg>
+        </button>
+        <div class="bib-info">
+          <strong>${escaparHtml(criacao.titulo || "Criação sem título")}</strong>
+          <span>${rotuloTipo} · ${formatarDataCriacao(criacao.criadoEm || Date.now())}</span>
+        </div>
+      </article>`;
+    })
+    .join("");
+}
+
+function abrirCriacao(id) {
+  const criacao = estado.biblioteca.find((item) => item.id === id);
+  if (!criacao) return;
+  if (criacao.tipo === "imagem" && criacao.url) {
+    window.open(criacao.url, "_blank", "noopener");
+    return;
+  }
+  abrirCanvas(criacao.texto || criacao.prompt || "");
+}
+
+
+/* ========================= Notas ========================= */
+const CHAVE_NOTAS = "willian_notas";
+function lerNotas() { try { return JSON.parse(localStorage.getItem(CHAVE_NOTAS) || "[]"); } catch { return []; } }
+function salvarNotas() { try { localStorage.setItem(CHAVE_NOTAS, JSON.stringify(estado.notas)); } catch {} }
+function renderNotas() {
+  estado.notas = lerNotas();
+  const lista = $("notas-lista");
+  if (!estado.notas.length) { lista.innerHTML = `<p class="empty-note">Nenhuma nota. Clique em "Nova nota".</p>`; return; }
+  lista.innerHTML = estado.notas.map(n => `<div class="panel" style="margin-bottom:.75rem"><strong>${escaparHtml(n.titulo)}</strong><p class="muted small">${escaparHtml(n.texto).slice(0,200)}</p><div style="margin-top:.5rem;display:flex;gap:.5rem"><button type="button" class="ghost-btn" data-nota-editar="${n.id}">Editar</button><button type="button" class="ghost-btn danger" data-nota-apagar="${n.id}">Apagar</button></div></div>`).join("");
+}
+function novaNota() {
+  const titulo = prompt("Título da nota:");
+  if (!titulo) return;
+  const texto = prompt("Texto da nota:") || "";
+  estado.notas.unshift({ id: idUnico(), titulo, texto, atualizadoEm: Date.now() });
+  salvarNotas();
+  renderNotas();
+  toast("Nota criada.");
+}
+function apagarNota(id) { estado.notas = estado.notas.filter(n => n.id !== id); salvarNotas(); renderNotas(); }
+function editarNota(id) {
+  const nota = estado.notas.find(n => n.id === id);
+  if (!nota) return;
+  const novo = prompt("Texto:", nota.texto);
+  if (novo === null) return;
+  nota.texto = novo;
+  salvarNotas();
+  renderNotas();
+}
+
+/* ========================= Pomodoro ========================= */
+function renderPomodoro() {
+  atualizarTimerPomodoro();
+}
+function atualizarTimerPomodoro() {
+  const m = Math.floor(estado.pomodoro.remaining / 60);
+  const s = estado.pomodoro.remaining % 60;
+  $("pomodoro-timer").textContent = `${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`;
+}
+function togglePomodoro() {
+  if (estado.pomodoro.running) {
+    clearInterval(estado.pomodoro.intervalo);
+    estado.pomodoro.running = false;
+    $("btn-pomodoro-toggle").textContent = "Iniciar";
+    return;
+  }
+  estado.pomodoro.running = true;
+  $("btn-pomodoro-toggle").textContent = "Pausar";
+  estado.pomodoro.intervalo = setInterval(() => {
+    estado.pomodoro.remaining -= 1;
+    if (estado.pomodoro.remaining <= 0) {
+      clearInterval(estado.pomodoro.intervalo);
+      estado.pomodoro.running = false;
+      $("btn-pomodoro-toggle").textContent = "Iniciar";
+      estado.pomodoro.mode = estado.pomodoro.mode === "foco" ? "pausa" : "foco";
+      $("btn-pomodoro-modo").textContent = `Modo: ${estado.pomodoro.mode === "foco" ? "Foco" : "Pausa"}`;
+      estado.pomodoro.remaining = estado.pomodoro.mode === "foco" ? 1500 : 300;
+      toast(estado.pomodoro.mode === "foco" ? "Pausa concluída! Hora de focar." : "Foco concluído! Faça uma pausa.");
+    }
+    atualizarTimerPomodoro();
+  }, 1000);
+}
+function resetPomodoro() {
+  if (estado.pomodoro.intervalo) clearInterval(estado.pomodoro.intervalo);
+  estado.pomodoro.running = false;
+  estado.pomodoro.remaining = estado.pomodoro.mode === "foco" ? 1500 : 300;
+  $("btn-pomodoro-toggle").textContent = "Iniciar";
+  atualizarTimerPomodoro();
+}
+function alternarModoPomodoro() {
+  estado.pomodoro.mode = estado.pomodoro.mode === "foco" ? "pausa" : "foco";
+  $("btn-pomodoro-modo").textContent = `Modo: ${estado.pomodoro.mode === "foco" ? "Foco" : "Pausa"}`;
+  resetPomodoro();
+}
+
+/* ========================= Finanças ========================= */
+function renderFinancas() {}
+function abrirFinTool(chave) {
+  const meta = chave === "juros" ? { titulo: "Juros compostos", eyebrow: "Investimento" } : { titulo: "Parcela (PMT)", eyebrow: "Financiamento" };
+  $("fin-titulo").textContent = meta.titulo;
+  $("fin-eyebrow").textContent = meta.eyebrow;
+  $("financas-painel").hidden = false;
+  const corpo = $("fin-corpo");
+  if (chave === "juros") {
+    corpo.innerHTML = `<div class="agro-form">
+      ${campoAgro({ chave: "principal", rotulo: "Capital inicial", valor: 1000, sufixo: "R$", prefixo: "fin" })}
+      ${campoAgro({ chave: "taxa", rotulo: "Taxa mensal", valor: 1, sufixo: "%", prefixo: "fin" })}
+      ${campoAgro({ chave: "meses", rotulo: "Meses", valor: 12, sufixo: "meses", prefixo: "fin" })}
+    </div><div class="agro-resultado" id="fin-resultado"></div>`;
+  } else {
+    corpo.innerHTML = `<div class="agro-form">
+      ${campoAgro({ chave: "pv", rotulo: "Valor financiado", valor: 10000, sufixo: "R$", prefixo: "fin" })}
+      ${campoAgro({ chave: "taxa", rotulo: "Taxa mensal", valor: 1.5, sufixo: "%", prefixo: "fin" })}
+      ${campoAgro({ chave: "n", rotulo: "Parcelas", valor: 12, sufixo: "meses", prefixo: "fin" })}
+    </div><div class="agro-resultado" id="fin-resultado"></div>`;
+  }
+  corpo.dataset.fin = chave;
+  atualizarFin();
+}
+function fecharFinTool() { $("financas-painel").hidden = true; $("fin-corpo").innerHTML = ""; }
+function atualizarFin() {
+  const corpo = $("fin-corpo");
+  const chave = corpo.dataset.fin;
+  const v = {};
+  corpo.querySelectorAll("[data-campo]").forEach((campo) => {
+    v[campo.dataset.campo] = campo.value;
+  });
+  if (chave === "juros") {
+    const p = numeroCampo(v.principal); const i = numeroCampo(v.taxa) / 100; const n = numeroCampo(v.meses);
+    const m = p * Math.pow(1 + i, n);
+    $("fin-resultado").innerHTML = chipsResultado([["Montante final", moedaBr(m), true], ["Juros", moedaBr(m - p)], ["Capital", moedaBr(p)]]);
+  } else {
+    const pv = numeroCampo(v.pv); const i = numeroCampo(v.taxa) / 100; const n = numeroCampo(v.n);
+    const pmt = i > 0 ? pv * (i * Math.pow(1+i,n)) / (Math.pow(1+i,n)-1) : pv / (n || 1);
+    $("fin-resultado").innerHTML = chipsResultado([["Parcela mensal", moedaBr(pmt), true], ["Total pago", moedaBr(pmt * n)], ["Juros totais", moedaBr(pmt * n - pv)]]);
+  }
+}
+
 /* ========================= Eventos ========================= */
 
 function ligarEventos() {
@@ -2730,6 +4382,12 @@ function ligarEventos() {
   });
 
   $("select-tema").addEventListener("change", (evento) => aplicarTema(evento.target.value));
+
+  $("paleta-cores").addEventListener("click", (evento) => {
+    const swatch = evento.target.closest("[data-cor-tema]");
+    if (!swatch) return;
+    aplicarCor(swatch.dataset.corTema);
+  });
 
   $("btn-modelo").addEventListener("click", (evento) => {
     evento.stopPropagation();
@@ -2750,20 +4408,35 @@ function ligarEventos() {
       $("menu-modelos").hidden = true;
       $("btn-modelo").setAttribute("aria-expanded", "false");
     }
+    if (!evento.target.closest(".studio-model")) {
+      $("studio-modelo-menu").hidden = true;
+      $("studio-modelo-btn").setAttribute("aria-expanded", "false");
+    }
+    if (!evento.target.closest(".studio-composer")) {
+      $("studio-tools-menu").hidden = true;
+      $("studio-attach-menu").hidden = true;
+      $("studio-modo").setAttribute("aria-expanded", "false");
+      $("studio-anexar").setAttribute("aria-expanded", "false");
+    }
+    if (!evento.target.closest("#studio-options")) {
+      document.querySelectorAll("#studio-options .studio-opt-menu").forEach((item) => (item.hidden = true));
+      document.querySelectorAll("[data-opt-toggle]").forEach((item) => item.setAttribute("aria-expanded", "false"));
+    }
   });
 
-  document.querySelectorAll(".nav-item[data-view]").forEach((botao) => {
-    botao.addEventListener("click", () => mudarView(botao.dataset.view));
+  $("composer-mode").addEventListener("click", (evento) => {
+    evento.stopPropagation();
+    const menu = $("menu-anexos");
+    menu.hidden = !menu.hidden;
+    $("btn-anexar").setAttribute("aria-expanded", String(!menu.hidden));
   });
-  $("btn-nav-voz").addEventListener("click", abrirVoz);
+
   $("btn-perfil").addEventListener("click", () => mudarView("settings"));
 
   $("btn-nova-conversa").addEventListener("click", () => {
     novaConversa();
     fecharSidebarMobile();
   });
-
-  $("input-busca").addEventListener("input", (evento) => renderHistorico(evento.target.value));
 
   $("lista-conversas").addEventListener("click", (evento) => {
     const apagar = evento.target.closest("[data-apagar]");
@@ -2775,16 +4448,6 @@ function ligarEventos() {
     if (abrir) abrirConversa(abrir.dataset.abrir);
   });
 
-  $("sugestoes-chat").addEventListener("click", (evento) => {
-    const sugestao = evento.target.closest(".suggestion");
-    if (!sugestao) return;
-    if (sugestao.dataset.atalho) {
-      mudarView(sugestao.dataset.atalho);
-      return;
-    }
-    enviarMensagem(sugestao.dataset.prompt || "");
-  });
-
   $("estudos-grid").addEventListener("click", (evento) => {
     const sugestao = evento.target.closest("[data-estudo]");
     if (sugestao) pedirEstudo(sugestao.dataset.estudo);
@@ -2793,6 +4456,45 @@ function ligarEventos() {
   $("btn-estudos-copiar").addEventListener("click", () => {
     copiarTexto(markdownCardEstudos(), $("btn-estudos-copiar"));
   });
+
+  $("musica-form").addEventListener("submit", (evento) => {
+    evento.preventDefault();
+    const termo = $("musica-busca").value.trim();
+    if (termo.length < 2) {
+      toast("Digite o nome da música ou do artista.");
+      return;
+    }
+    buscarMusicasAula(termo);
+  });
+
+  $("musica-resultados").addEventListener("click", (evento) => {
+    const botao = evento.target.closest(".musica-resultado");
+    if (!botao) return;
+    abrirAulaMusica(botao.dataset.artista, botao.dataset.titulo);
+  });
+
+  $("btn-musica-copiar").addEventListener("click", () => {
+    if (!markdownAulaAtual) {
+      toast("Monte uma aula antes de copiar.");
+      return;
+    }
+    copiarTexto(markdownAulaAtual, $("btn-musica-copiar"));
+  });
+
+  const iniciarAulaAoVivo = () => {
+    abrirVoz({
+      modo: "violao",
+      contexto: ultimaAulaMusica
+        ? {
+            titulo: ultimaAulaMusica.titulo,
+            artista: ultimaAulaMusica.artista,
+            acordes: ultimaAulaMusica.acordes
+          }
+        : null
+    });
+  };
+  $("btn-musica-vivo").addEventListener("click", iniciarAulaAoVivo);
+  $("btn-musica-vivo-opcao").addEventListener("click", iniciarAulaAoVivo);
 
   $("varzia-ligas").addEventListener("click", (evento) => {
     const aba = evento.target.closest("[data-liga]");
@@ -2933,10 +4635,16 @@ function ligarEventos() {
   });
 
   $("menu-anexos").addEventListener("click", (evento) => {
+    const view = evento.target.closest("[data-view]")?.dataset.view;
+    const tool = evento.target.closest("[data-estudio]")?.dataset.estudio;
     const acao = evento.target.closest("[data-acao]")?.dataset.acao;
     $("menu-anexos").hidden = true;
     $("btn-anexar").setAttribute("aria-expanded", "false");
-    if (acao === "arquivo") $("input-arquivo").click();
+    if (view) mudarView(view);
+    else if (tool) {
+      mudarView("estudio");
+      abrirEstudioTool(tool);
+    } else if (acao === "arquivo") $("input-arquivo").click();
     else if (acao === "codigo") abrirModalCodigo();
     else if (acao === "canvas") abrirCanvas($("input-prompt").value.trim());
   });
@@ -3010,6 +4718,212 @@ function ligarEventos() {
 
   $("btn-sair").addEventListener("click", sair);
 
+  // Estúdio IA
+  $("studio-input").addEventListener("input", () => {
+    ajustarAlturaStudio();
+    atualizarStudioEnviar();
+  });
+
+  $("studio-input").addEventListener("keydown", (evento) => {
+    if (evento.key === "Enter" && !evento.shiftKey) {
+      evento.preventDefault();
+      executarEstudioGeral();
+    }
+  });
+
+  $("studio-enviar").addEventListener("click", executarEstudioGeral);
+  $("studio-mic").addEventListener("click", abrirVoz);
+
+  $("studio-modo").addEventListener("click", (evento) => {
+    evento.stopPropagation();
+    const menu = $("studio-tools-menu");
+    menu.hidden = !menu.hidden;
+    $("studio-modo").setAttribute("aria-expanded", String(!menu.hidden));
+    $("studio-attach-menu").hidden = true;
+  });
+
+  $("studio-anexar").addEventListener("click", (evento) => {
+    evento.stopPropagation();
+    const menu = $("studio-attach-menu");
+    menu.hidden = !menu.hidden;
+    $("studio-anexar").setAttribute("aria-expanded", String(!menu.hidden));
+    $("studio-tools-menu").hidden = true;
+  });
+
+  $("studio-tools-menu").addEventListener("click", (evento) => {
+    const botao = evento.target.closest("[data-estudio-tool]");
+    if (!botao) return;
+    $("studio-tools-menu").hidden = true;
+    $("studio-modo").setAttribute("aria-expanded", "false");
+    abrirEstudioTool(botao.dataset.estudioTool);
+    $("studio-input").focus();
+  });
+
+  $("studio-attach-menu").addEventListener("click", (evento) => {
+    const acao = evento.target.closest("[data-studio-acao]")?.dataset.studioAcao;
+    $("studio-attach-menu").hidden = true;
+    $("studio-anexar").setAttribute("aria-expanded", "false");
+    if (acao === "arquivo") $("input-arquivo").click();
+    else if (acao === "codigo") abrirModalCodigo();
+    else if (acao === "canvas") abrirCanvas("");
+  });
+
+  $("studio-options").addEventListener("click", (evento) => {
+    const escolha = evento.target.closest("[data-opt-escolher]");
+    if (escolha) {
+      const id = escolha.dataset.optEscolher;
+      const valor = escolha.dataset.valor;
+      estado.estudioOpcoes[id] = valor;
+      const meta = ESTUDIO_TOOLS[estado.estudioTool];
+      const opcao = meta?.opcoes.find((item) => item.id === id);
+      const rotulo = opcao?.valores.find(([v]) => v === valor)?.[1] || valor;
+      const alvo = document.querySelector(`[data-opt-valor="${id}"]`);
+      if (alvo) alvo.textContent = rotulo;
+      document
+        .querySelectorAll(`[data-opt-escolher="${id}"]`)
+        .forEach((botao) => botao.classList.toggle("ativo", botao.dataset.valor === valor));
+      document.querySelector(`[data-opt-menu="${id}"]`).hidden = true;
+      document.querySelector(`[data-opt-toggle="${id}"]`).setAttribute("aria-expanded", "false");
+      return;
+    }
+    const toggle = evento.target.closest("[data-opt-toggle]");
+    if (toggle) {
+      const id = toggle.dataset.optToggle;
+      const menu = document.querySelector(`[data-opt-menu="${id}"]`);
+      if (!menu) return;
+      const abrir = menu.hidden;
+      document.querySelectorAll("#studio-options .studio-opt-menu").forEach((item) => (item.hidden = true));
+      document.querySelectorAll("[data-opt-toggle]").forEach((item) => item.setAttribute("aria-expanded", "false"));
+      menu.hidden = !abrir;
+      toggle.setAttribute("aria-expanded", String(abrir));
+    }
+  });
+
+  $("studio-gallery").addEventListener("click", (evento) => {
+    const tile = evento.target.closest("[data-exemplo]");
+    if (!tile) return;
+    const exemplo = ESTUDIO_TOOLS[estado.estudioTool]?.exemplos[Number(tile.dataset.exemplo)];
+    if (!exemplo) return;
+    $("studio-input").value = exemplo.prompt;
+    ajustarAlturaStudio();
+    atualizarStudioEnviar();
+    $("studio-input").focus();
+  });
+
+  $("studio-result").addEventListener("click", (evento) => {
+    const opcaoFlash = evento.target.closest("[data-flash-opcao]");
+    if (opcaoFlash) {
+      responderFlashcard(opcaoFlash);
+      return;
+    }
+    if (evento.target.closest('[data-flash-acao="reiniciar"]')) {
+      reiniciarFlashcards();
+      return;
+    }
+    const acao = evento.target.closest("[data-studio-acao]")?.dataset.studioAcao;
+    if (!acao) return;
+    if (acao === "variacao") {
+      const ultimo = estado.estudioUltimo;
+      if (ultimo?.prompt) {
+        $("studio-input").value = ultimo.prompt;
+        ajustarAlturaStudio();
+        gerarImagemEstudio(ultimo.prompt);
+      }
+      return;
+    }
+    if (acao === "abrir-imagem") {
+      if (estado.estudioUltimo?.url) window.open(estado.estudioUltimo.url, "_blank", "noopener");
+      return;
+    }
+    if (acao === "copiar") {
+      copiarTexto(estado.estudioUltimo?.texto || $("studio-saida")?.textContent || "");
+      return;
+    }
+    if (acao === "canvas") {
+      abrirCanvas(estado.estudioUltimo?.texto || "");
+      return;
+    }
+    if (acao === "regenerar") {
+      const ultimo = estado.estudioUltimo;
+      if (ultimo?.prompt) {
+        $("studio-input").value = ultimo.prompt;
+        ajustarAlturaStudio();
+        executarEstudioGeral();
+      }
+    }
+  });
+
+  $("studio-modelo-btn").addEventListener("click", (evento) => {
+    evento.stopPropagation();
+    const menu = $("studio-modelo-menu");
+    menu.hidden = !menu.hidden;
+    $("studio-modelo-btn").setAttribute("aria-expanded", String(!menu.hidden));
+  });
+
+  $("studio-modelo-menu").addEventListener("click", (evento) => {
+    const opcao = evento.target.closest(".model-option");
+    if (opcao) {
+      const tipo = opcao.dataset.tipoModelo || (estado.estudioTool === "imagens" ? "imagem" : "chat");
+      selecionarModelo(opcao.dataset.modelo, tipo);
+    }
+  });
+
+  $("sidebar-nav").addEventListener("click", (evento) => {
+    const botao = evento.target.closest("button");
+    if (!botao) return;
+    if (botao.dataset.estudioAtalho) {
+      estado.estudioTool = botao.dataset.estudioAtalho;
+      mudarView("estudio");
+      return;
+    }
+    if (botao.dataset.view) mudarView(botao.dataset.view);
+  });
+
+  // Biblioteca
+  $("btn-bib-estudio").addEventListener("click", () => mudarView("estudio"));
+  $("btn-bib-limpar").addEventListener("click", limparBiblioteca);
+  $("bib-tabs").addEventListener("click", (evento) => {
+    const aba = evento.target.closest("[data-bib-filtro]");
+    if (!aba) return;
+    estado.bibFiltro = aba.dataset.bibFiltro;
+    renderBiblioteca();
+  });
+  $("bib-grid").addEventListener("click", (evento) => {
+    if (evento.target.closest("[data-bib-abrir-estudio]")) {
+      mudarView("estudio");
+      return;
+    }
+    const apagar = evento.target.closest("[data-bib-apagar]");
+    if (apagar) {
+      apagarCriacao(apagar.dataset.bibApagar);
+      return;
+    }
+    const abrir = evento.target.closest("[data-bib-abrir]");
+    if (abrir) abrirCriacao(abrir.dataset.bibAbrir);
+  });
+
+  // Notas
+  $("btn-nota-nova")?.addEventListener("click", novaNota);
+  $("notas-lista")?.addEventListener("click", (e) => {
+    const editar = e.target.closest("[data-nota-editar]");
+    if (editar) { editarNota(editar.dataset.notaEditar); return; }
+    const apagar = e.target.closest("[data-nota-apagar]");
+    if (apagar) apagarNota(apagar.dataset.notaApagar);
+  });
+
+  // Pomodoro
+  $("btn-pomodoro-toggle")?.addEventListener("click", togglePomodoro);
+  $("btn-pomodoro-reset")?.addEventListener("click", resetPomodoro);
+  $("btn-pomodoro-modo")?.addEventListener("click", alternarModoPomodoro);
+
+  // Finanças
+  document.querySelectorAll("[data-fin]").forEach((tile) => {
+    tile.addEventListener("click", () => abrirFinTool(tile.dataset.fin));
+  });
+  $("btn-fin-fechar")?.addEventListener("click", fecharFinTool);
+  $("fin-corpo")?.addEventListener("input", atualizarFin);
+  $("fin-corpo")?.addEventListener("change", atualizarFin);
+
   $("btn-limpar-historico").addEventListener("click", () => {
     if (!window.confirm("Apagar todas as conversas salvas neste navegador?")) return;
     localStorage.removeItem(chaveConversas());
@@ -3024,16 +4938,21 @@ function ligarEventos() {
   $("btn-abrir-sidebar").addEventListener("click", abrirSidebarMobile);
   $("btn-fechar-sidebar").addEventListener("click", fecharSidebarMobile);
   $("sidebar-backdrop").addEventListener("click", fecharSidebarMobile);
+  $("btn-retrair-sidebar").addEventListener("click", () =>
+    aplicarSidebarMinimizada(!$("sidebar").classList.contains("minimizada"))
+  );
 
   document.addEventListener("keydown", (evento) => {
-    if ((evento.metaKey || evento.ctrlKey) && evento.key.toLowerCase() === "k") {
-      evento.preventDefault();
-      abrirSidebarMobile();
-      $("input-busca").focus();
-    }
     if (evento.key === "Escape") {
       $("menu-modelos").hidden = true;
       $("menu-anexos").hidden = true;
+      $("studio-tools-menu").hidden = true;
+      $("studio-attach-menu").hidden = true;
+      $("studio-modelo-menu").hidden = true;
+      $("studio-modelo-btn")?.setAttribute("aria-expanded", "false");
+      $("studio-modo")?.setAttribute("aria-expanded", "false");
+      $("studio-anexar")?.setAttribute("aria-expanded", "false");
+      document.querySelectorAll("#studio-options .studio-opt-menu").forEach((item) => (item.hidden = true));
       $("btn-anexar").setAttribute("aria-expanded", "false");
       fecharSidebarMobile();
       if (!$("canvas-panel").hidden) fecharCanvas();

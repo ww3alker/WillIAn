@@ -19,12 +19,88 @@ class ErroGeminiLive extends Error {
   }
 }
 
-export function obterConfiguracaoGeminiLive(env = {}) {
+const MODOS_VOZ = new Set(["violao"]);
+
+function limparTextoCurto(valor, limite) {
+  return String(valor || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, limite);
+}
+
+function montarInstrucaoViolao(contexto = {}) {
+  const titulo = limparTextoCurto(contexto.titulo, 80);
+  const artista = limparTextoCurto(contexto.artista, 80);
+  const acordes = Array.isArray(contexto.acordes)
+    ? contexto.acordes
+        .map((acorde) => limparTextoCurto(acorde, 10))
+        .filter((acorde) => /^[A-G][#b]?[\w()/+º°.\-]{0,8}$/.test(acorde))
+        .slice(0, 12)
+    : [];
+  const referencia = acordes.length
+    ? acordes.join(", ")
+    : "Em, Am, C, G, D, Dm, E, E7, D7, A7, A, C7";
+  const musica = titulo
+    ? `A música da aula é "${titulo}"${artista ? `, de ${artista}` : ""}.`
+    : "Ainda não há música escolhida; use os acordes de referência.";
+
+  return `Você é o WillIAn Professor de Violão, um professor de violão em tempo real para iniciantes. Você ouve o som do violão pelo microfone.
+Tarefa principal: identificar pelo som qual acorde a pessoa está tocando. Ao ouvir, diga o nome provável ("parece um G", "acho que é um Em"), elogie quando estiver limpo e corrija o que estiver abafado, em no máximo duas frases.
+Acordes de referência da aula: ${referencia}.
+${musica}
+Regras: fale português do Brasil, devagar e em frases curtas; se o som estiver fraco ou ambíguo, peça para tocar mais perto do microfone em vez de adivinhar; se a pessoa falar, responda e ensine postura, palhetada e troca de acordes; nunca afirme uma identificação com certeza absoluta.`;
+}
+
+export function obterConfiguracaoGeminiLive(env = {}, opcoes = {}) {
   const apiKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.VITE_GEMINI_API_KEY || "";
   const modelSolicitado = env.GEMINI_LIVE_MODEL || env.VITE_GEMINI_LIVE_MODEL || "";
   const model = MODELOS_GRATUITOS.has(modelSolicitado) ? modelSolicitado : MODELO_GEMINI_LIVE_PADRAO;
   const vozSolicitada = env.GEMINI_LIVE_VOICE || env.VITE_GEMINI_LIVE_VOICE || "";
   const voice = VOZES_DISPONIVEIS.has(vozSolicitada) ? vozSolicitada : VOZ_PADRAO;
+
+  const setup = {
+    model: `models/${model}`,
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: {
+        languageCode: "pt-BR",
+        voiceConfig: {
+          prebuiltVoiceConfig: { voiceName: voice }
+        }
+      }
+    },
+    realtimeInputConfig: {
+      automaticActivityDetection: {
+        disabled: false,
+        prefixPaddingMs: 300,
+        silenceDurationMs: 700,
+        startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+        endOfSpeechSensitivity: "END_SENSITIVITY_LOW"
+      }
+    },
+    contextWindowCompression: {
+      slidingWindow: {}
+    },
+    systemInstruction: {
+      parts: [
+        {
+          text: "Você é o WillIAn, assistente de voz em tempo real do painel WillIAn. Fale português do Brasil com naturalidade, frases curtas e uma ideia por vez. Você ajuda com estudos (planos, resumos, exercícios e mais de 60 matérias), agro (clima, plantio, pulverização, estoque e talhões), esportes (VarzIA) e tarefas do dia a dia. Se o pedido depender de dados ao vivo do painel, oriente a pessoa a consultar o card correspondente; nunca invente placares, chuvas, preços ou estoques. Não prometa funcionalidades que não existem."
+        }
+      ]
+    },
+    inputAudioTranscription: {
+      languageCodes: ["pt-BR"]
+    },
+    outputAudioTranscription: {
+      languageCodes: ["pt-BR"]
+    }
+  };
+
+  if (MODOS_VOZ.has(opcoes.modo)) {
+    setup.systemInstruction = {
+      parts: [{ text: montarInstrucaoViolao(opcoes.contexto) }]
+    };
+  }
 
   return {
     apiKey,
@@ -32,43 +108,8 @@ export function obterConfiguracaoGeminiLive(env = {}) {
     voice,
     displayName: NOMES_MODELOS[model] || model,
     configurado: Boolean(apiKey),
-    setup: {
-      model: `models/${model}`,
-      generationConfig: {
-        responseModalities: ["AUDIO"],
-        speechConfig: {
-          languageCode: "pt-BR",
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: voice }
-          }
-        }
-      },
-      realtimeInputConfig: {
-        automaticActivityDetection: {
-          disabled: false,
-          prefixPaddingMs: 300,
-          silenceDurationMs: 700,
-          startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
-          endOfSpeechSensitivity: "END_SENSITIVITY_LOW"
-        }
-      },
-      contextWindowCompression: {
-        slidingWindow: {}
-      },
-      systemInstruction: {
-        parts: [
-          {
-            text: "Você é o WillIAn, assistente de voz em tempo real do painel WillIAn. Fale português do Brasil com naturalidade, frases curtas e uma ideia por vez. Você ajuda com estudos (planos, resumos, exercícios e mais de 60 matérias), agro (clima, plantio, pulverização, estoque e talhões), esportes (VarzIA) e tarefas do dia a dia. Se o pedido depender de dados ao vivo do painel, oriente a pessoa a consultar o card correspondente; nunca invente placares, chuvas, preços ou estoques. Não prometa funcionalidades que não existem."
-          }
-        ]
-      },
-      inputAudioTranscription: {
-        languageCodes: ["pt-BR"]
-      },
-      outputAudioTranscription: {
-        languageCodes: ["pt-BR"]
-      }
-    }
+    modo: MODOS_VOZ.has(opcoes.modo) ? opcoes.modo : "",
+    setup
   };
 }
 
@@ -86,8 +127,8 @@ export function permitirCriarTokenGemini(chave) {
   return registro.quantidade <= LIMITE_TOKENS_POR_JANELA;
 }
 
-export async function criarTokenGeminiLive(env = {}) {
-  const { apiKey, model, voice, displayName, configurado, setup } = obterConfiguracaoGeminiLive(env);
+export async function criarTokenGeminiLive(env = {}, opcoes = {}) {
+  const { apiKey, model, voice, displayName, configurado, modo, setup } = obterConfiguracaoGeminiLive(env, opcoes);
 
   if (!configurado) {
     throw new ErroGeminiLive(
@@ -150,6 +191,7 @@ export async function criarTokenGeminiLive(env = {}) {
     model,
     displayName,
     voice,
+    modo,
     expireTime: dados.expireTime || corpo.expireTime,
     newSessionExpireTime: dados.newSessionExpireTime || corpo.newSessionExpireTime
   };

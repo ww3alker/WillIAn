@@ -66,10 +66,14 @@ export function vozDisponivelNoNavegador() {
   );
 }
 
-async function solicitarSessaoServidor() {
+async function solicitarSessaoServidor({ modo = "", contexto = null } = {}) {
+  const corpo = {};
+  if (modo) corpo.modo = modo;
+  if (contexto) corpo.contexto = contexto;
   const resposta = await fetch("/api/gemini/live-token", {
     method: "POST",
-    headers: { "Content-Type": "application/json" }
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(corpo)
   });
   const dados = await resposta.json().catch(() => ({}));
   if (!resposta.ok) {
@@ -112,6 +116,8 @@ function base64ParaFloat32Pcm16(base64) {
  * A confirmação de setup chega pelo callback onStatus("conectado").
  *
  * @param {{
+ *   modo?: "" | "violao",
+ *   contexto?: { titulo?: string, artista?: string, acordes?: string[] },
  *   onStatus?: (estado: string, detalhe?: string, sessao?: object) => void,
  *   onTranscricao?: (evento: { tipo: "usuario" | "willian", texto: string }) => void,
  *   onEncerrar?: (motivo: string) => void,
@@ -120,6 +126,8 @@ function base64ParaFloat32Pcm16(base64) {
  * }} opcoes
  */
 export async function iniciarVozAoVivo({
+  modo = "",
+  contexto = null,
   onStatus = () => {},
   onTranscricao = () => {},
   onEncerrar = () => {},
@@ -143,7 +151,7 @@ export async function iniciarVozAoVivo({
   let sessao;
   try {
     onStatus("solicitando-token");
-    sessao = await solicitarSessaoServidor();
+    sessao = await solicitarSessaoServidor({ modo, contexto });
   } catch (erro) {
     stream.getTracks().forEach((t) => t.stop());
     throw erro;

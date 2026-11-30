@@ -30,6 +30,29 @@ export const MODELOS_GRATUITOS_UNOROUTER = {
 
 export const MODELO_PADRAO_UNOROUTER = "gpt-5.4:free";
 
+export const MODELOS_IMAGEM_GRATUITOS_UNOROUTER = {
+  agnes: [
+    { id: "agnes-image-2.5-flash:free", nome: "Agnes 2.5 Flash", descricao: "Rápido · grátis" },
+    { id: "agnes-image-2.1-flash:free", nome: "Agnes 2.1 Flash", descricao: "Rápido · grátis" },
+    { id: "agnes-image-2.0-flash:free", nome: "Agnes 2.0 Flash", descricao: "Rápido · grátis" }
+  ],
+  horde: [
+    { id: "juggernaut-xl:free", nome: "Juggernaut XL", descricao: "Fotorrealista · AI Horde" },
+    { id: "dreamshaper:free", nome: "DreamShaper", descricao: "Uso geral · AI Horde" },
+    { id: "absolutereality:free", nome: "AbsoluteReality", descricao: "Fotorrealista · AI Horde" },
+    { id: "albedobase-xl-sdxl:free", nome: "AlbedoBase XL", descricao: "Uso geral · AI Horde" },
+    { id: "anything-v5:free", nome: "Anything V5", descricao: "Anime · AI Horde" },
+    { id: "icbinp-i-cant-believe-its-not-photography:free", nome: "ICBINP", descricao: "Fotografia · AI Horde" }
+  ]
+};
+
+export const MODELO_IMAGEM_PADRAO_UNOROUTER = "agnes-image-2.5-flash:free";
+
+export function listarModelosImagemGratuitos() {
+  return Object.values(MODELOS_IMAGEM_GRATUITOS_UNOROUTER).flat();
+}
+
+
 export function listarModelosChatGratuitos() {
   return Object.values(MODELOS_GRATUITOS_UNOROUTER)
     .flat()
@@ -54,3 +77,26 @@ export async function enviarChatUnoRouterStream(prompt, modelo, historico = [], 
     stream: true
   });
 }
+
+export async function gerarImagemUnoRouter(prompt, modelo, opcoes = {}) {
+  const resposta = await fetch("/api/imagem", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt,
+      model: modelo,
+      width: opcoes.width,
+      height: opcoes.height
+    }),
+    signal: opcoes.signal
+  });
+  const dados = await resposta.json().catch(() => ({}));
+  if (!resposta.ok) {
+    const erro = new Error(dados.erro || `Falha ao gerar imagem (HTTP ${resposta.status}).`);
+    erro.codigo = dados.codigo || "";
+    erro.link = dados.link || "";
+    throw erro;
+  }
+  return dados;
+}
+

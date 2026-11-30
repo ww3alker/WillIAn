@@ -18,7 +18,7 @@ const PORT = Number(argumentoPort?.slice("--port=".length) || process.env.PORT) 
 const HOST = "localhost";
 const EM_VERCEL = Boolean(process.env.VERCEL);
 const SINGLE_URL = EM_VERCEL
-  ? "https://" + (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "w3labs-willian.vercel.app")
+  ? "https://" + (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || "willian-w3labs.vercel.app")
   : "http://" + HOST + ":" + PORT;
 
 // =========================================================================
@@ -66,7 +66,8 @@ const PASTAS_IGNORADAS = new Set([
   ".idea",
   "dist",
   "build",
-  "coverage"
+  "coverage",
+  "apac"
 ]);
 
 const CHAVES_PUBLICAS_FRONTEND = new Set([
@@ -97,15 +98,49 @@ const MIME_TYPES = {
   ".txt": "text/plain; charset=utf-8"
 };
 
+const EXTENSOES_SERVIVEIS = new Set(Object.keys(MIME_TYPES));
+
+const NOMES_ARQUIVOS_BLOQUEADOS = new Set([
+  "server.js",
+  "package.json",
+  "package-lock.json",
+  "vercel.json",
+  "vercelignore"
+]);
+
+const EXTENSOES_BLOQUEADAS = new Set([
+  ".keystore",
+  ".jks",
+  ".properties",
+  ".pem",
+  ".key",
+  ".crt",
+  ".p12",
+  ".pfx",
+  ".apk",
+  ".aab",
+  ".zip",
+  ".sql",
+  ".gradle",
+  ".bat",
+  ".cmd",
+  ".ps1"
+]);
+
+function extensaoDoNome(nome) {
+  const indice = String(nome || "").lastIndexOf(".");
+  return indice === -1 ? "" : nome.slice(indice).toLowerCase();
+}
+
 function caminhoEhSensivel(pathname) {
   const normalizado = decodeURIComponent(pathname || "/").toLowerCase();
   const segmentos = normalizado.split("/").filter(Boolean);
   for (const seg of segmentos) {
     if (
       seg.startsWith(".") ||
-      seg === "server.js" ||
-      seg === "package.json" ||
-      seg === "package-lock.json"
+      PASTAS_IGNORADAS.has(seg) ||
+      NOMES_ARQUIVOS_BLOQUEADOS.has(seg) ||
+      EXTENSOES_BLOQUEADAS.has(extensaoDoNome(seg))
     ) {
       return true;
     }
@@ -173,6 +208,7 @@ function resolverArquivoDinamico(pathname) {
   if (
     caminhoDireto.startsWith(ROOT_DIR) &&
     !path.basename(caminhoDireto).startsWith(".") &&
+    EXTENSOES_SERVIVEIS.has(path.extname(caminhoDireto).toLowerCase()) &&
     fs.existsSync(caminhoDireto) &&
     fs.statSync(caminhoDireto).isFile()
   ) {
@@ -181,12 +217,15 @@ function resolverArquivoDinamico(pathname) {
 
   // 2ª tentativa: índice relativo case-insensitive
   const peloRelativo = mapa.get(limpo.toLowerCase());
-  if (peloRelativo) return peloRelativo;
+  if (peloRelativo && EXTENSOES_SERVIVEIS.has(path.extname(peloRelativo).toLowerCase())) {
+    return peloRelativo;
+  }
 
   // 3ª tentativa: busca dinâmica pelo nome do arquivo em qualquer subpasta
   const baseName = path.basename(limpo).toLowerCase();
-  if (baseName && mapa.has("file:" + baseName)) {
-    return mapa.get("file:" + baseName);
+  const peloNome = mapa.get("file:" + baseName);
+  if (peloNome && EXTENSOES_SERVIVEIS.has(path.extname(peloNome).toLowerCase())) {
+    return peloNome;
   }
 
   return null;
@@ -365,7 +404,7 @@ function resolverModeloExecucao(modeloSolicitado, prompt, reasoningLevel) {
   if (lower === "auto") {
     const complexo =
       String(prompt || "").length > 260 ||
-      /\b(c[oó]digo|arquitetura|debug|analis[ae]|compare|gr[aá]fico|equa[cç][aã]o|estrat[eé]gia|relat[oó]rio|sql|api|refator|agro|t[aá]tica)\b/i.test(
+      /\b(c[oó]digo|arquitetura|debug|analis[ae]|compare|gr[aá]fico|equa[cç][aã]o|estrat[eé]gia|relat[oó]rio|sql|api|refator|imagem|gerar|t[aá]tica)\b/i.test(
         String(prompt || "")
       );
     alvo = complexo ? "deepseek-v4.1-flash:free" : "gpt-5.4:free";
@@ -456,10 +495,18 @@ async function executarChatUnoRouter(reqBody, rota, env, resSse = null) {
 
   if (!respUno.ok) {
     const errJson = await respUno.json().catch(() => ({}));
-    throw Object.assign(
-      new Error(errJson?.error?.message || `Erro na UnoRouter (HTTP ${respUno.status})`),
-      { status: respUno.status }
-    );
+    const codigo = errJson?.error?.code || "";
+    let mensagem = errJson?.error?.message || `Erro na UnoRouter (HTTP ${respUno.status})`;
+    if (codigo === "own_purpose_objected") {
+      mensagem = `O modelo ${rota.modeloReal} está bloqueado pelo "Objection switch" da conta UnoRouter. Desative a opção em https://unorouter.com/consents e tente novamente.`;
+    } else if (codigo === "consent_required" || codigo === "consent_business") {
+      mensagem = `É necessário aceitar os termos da UnoRouter para usar ${rota.modeloReal}. Ajuste em https://unorouter.com/consents`;
+    }
+    throw Object.assign(new Error(mensagem), {
+      status: respUno.status,
+      codigo,
+      link: "https://unorouter.com/consents"
+    });
   }
 
   if (!stream) {
@@ -516,6 +563,392 @@ async function executarChatUnoRouter(reqBody, rota, env, resSse = null) {
   };
 }
 
+async function executarImagemUnoRouter(reqBody, env) {
+  const baseUrl = (env.VITE_UNOROUTER_BASE_URL || "https://api.unorouter.com/v1").replace(/\/+$/, "");
+  const apiKey = (env.VITE_UNOROUTER_API_KEY || "").trim();
+  if (!apiKey) {
+    throw Object.assign(new Error("VITE_UNOROUTER_API_KEY não configurada no .env."), { status: 500 });
+  }
+
+  const prompt = String(reqBody.prompt || "").trim();
+  if (!prompt) {
+    throw Object.assign(new Error("O campo 'prompt' é obrigatório."), { status: 400 });
+  }
+  const modelo = String(reqBody.model || "agnes-image-2.5-flash:free").trim();
+  const largura = Math.min(2048, Math.max(256, Number(reqBody.width) || 1024));
+  const altura = Math.min(2048, Math.max(256, Number(reqBody.height) || 1024));
+
+  let respUno;
+  try {
+    respUno = await fetch(baseUrl + "/images/generations", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + apiKey
+      },
+      body: JSON.stringify({ model: modelo, prompt, n: 1, size: `${largura}x${altura}` }),
+      // Reserva tempo para o fallback dentro do maxDuration de 60s da Vercel
+      signal: AbortSignal.timeout(32000)
+    });
+  } catch (erroFetch) {
+    if (erroFetch?.name === "TimeoutError" || erroFetch?.name === "AbortError") {
+      throw Object.assign(
+        new Error("A UnoRouter demorou demais para gerar a imagem. Tente novamente ou escolha um modelo Agnes, que é mais rápido."),
+        { status: 504 }
+      );
+    }
+    throw erroFetch;
+  }
+
+  if (!respUno.ok) {
+    const errJson = await respUno.json().catch(() => ({}));
+    const codigo = errJson?.error?.code || "";
+    const upstream = errJson?.error?.message || `Erro na UnoRouter (HTTP ${respUno.status})`;
+    let erro = upstream;
+    let link = "";
+    if (codigo === "own_purpose_objected") {
+      erro = `O modelo ${modelo} está bloqueado pelo "Objection switch" da conta UnoRouter. Desative a opção em unorouter.com/consents e tente novamente.`;
+      link = "https://unorouter.com/consents";
+    } else if (codigo === "consent_required" || codigo === "consent_business") {
+      link = `https://unorouter.com/consents?model=${encodeURIComponent(modelo)}`;
+    } else if (respUno.status === 503 || /rate limit|are busy/i.test(upstream)) {
+      erro = `Todos os provedores do modelo ${modelo} estão ocupados agora. Tente novamente em alguns instantes ou escolha outro modelo.`;
+    } else if (/unusual activity|temporarily restricted/i.test(upstream)) {
+      erro = "A UnoRouter restringiu temporariamente o acesso da conta por suspeita de atividade incomum. Aguarde alguns minutos e tente novamente; se o problema persistir, contate o suporte da UnoRouter.";
+    }
+    throw Object.assign(new Error(erro), { status: respUno.status, codigo, link });
+  }
+
+  const dados = await respUno.json().catch(() => ({}));
+  const item = dados?.data?.[0] || {};
+  const url = item.url || (item.b64_json ? "data:image/png;base64," + item.b64_json : "");
+  if (!url) {
+    throw Object.assign(new Error("A UnoRouter não retornou uma imagem válida."), { status: 502 });
+  }
+
+  return {
+    provedor: "UnoRouter",
+    modelo: dados?.model || modelo,
+    url,
+    urlPersistivel: Boolean(item.url)
+  };
+}
+
+function erroPermiteFallbackImagem(erro) {
+  if (!erro) return false;
+  if (["own_purpose_objected", "consent_required", "consent_business"].includes(erro.codigo)) {
+    return false;
+  }
+  return [403, 502, 503, 504].includes(erro.status);
+}
+
+async function executarImagemPollinations(reqBody) {
+  const prompt = String(reqBody.prompt || "").trim();
+  if (!prompt) return null;
+  const largura = Math.min(1280, Math.max(256, Number(reqBody.width) || 1024));
+  const altura = Math.min(1280, Math.max(256, Number(reqBody.height) || 1024));
+  const seed = Math.floor(Math.random() * 1e9);
+  const url =
+    "https://image.pollinations.ai/prompt/" +
+    encodeURIComponent(prompt.slice(0, 1800)) +
+    `?width=${largura}&height=${altura}&seed=${seed}&nologo=true&model=flux`;
+
+  // O limite anônimo do Pollinations é por IP (1 imagem a cada 45s). Se o IP do
+  // servidor estiver esgotado, devolvemos a URL mesmo assim: o navegador baixa a
+  // imagem pelo IP do próprio usuário, que costuma ter cota livre.
+  let verificado = false;
+  try {
+    const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    const tipo = resp.headers.get("content-type") || "";
+    if (resp.ok && tipo.startsWith("image/")) {
+      await resp.arrayBuffer().catch(() => null);
+      verificado = true;
+    }
+  } catch {
+    // Sem verificação: deixa o navegador tentar carregar a URL direta
+  }
+
+  return { provedor: "Pollinations", modelo: "flux", url, urlPersistivel: true, verificado };
+}
+
+async function gerarImagemComFallback(reqBody, env) {
+  try {
+    return await executarImagemUnoRouter(reqBody, env);
+  } catch (erroUno) {
+    if (!erroPermiteFallbackImagem(erroUno)) throw erroUno;
+    const alternativa = await executarImagemPollinations(reqBody);
+    if (!alternativa) throw erroUno;
+    console.log(
+      `[imagem] UnoRouter indisponível (${erroUno.status || "erro"}); fallback Pollinations (${alternativa.verificado ? "verificado" : "direto no navegador"}).`
+    );
+    return alternativa;
+  }
+}
+
+// =========================================================================
+// Música: busca de músicas, cifra (Cifra Club) e letra (Lyrics.ovh)
+// =========================================================================
+
+const CABECALHOS_MUSICA = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+  "Accept-Language": "pt-BR,pt;q=0.9"
+};
+
+const CACHE_MUSICA_MS = 30 * 60 * 1000;
+const cacheMusica = new Map();
+
+const PALAVRAS_IGNORADAS_MUSICA = new Set([
+  "a", "as", "o", "os", "de", "da", "das", "do", "dos", "e", "em", "na", "nas",
+  "no", "nos", "para", "pra", "por", "com", "que", "um", "uma", "the", "of",
+  "ao", "aos", "feat", "part", "versao", "ao-vivo", "remaster", "live"
+]);
+
+function lerCacheMusica(chave) {
+  const item = cacheMusica.get(chave);
+  if (!item) return undefined;
+  if (Date.now() - item.em > CACHE_MUSICA_MS) {
+    cacheMusica.delete(chave);
+    return undefined;
+  }
+  return item.valor;
+}
+
+function salvarCacheMusica(chave, valor) {
+  if (cacheMusica.size >= 150) {
+    cacheMusica.delete(cacheMusica.keys().next().value);
+  }
+  cacheMusica.set(chave, { em: Date.now(), valor });
+}
+
+function slugMusica(texto) {
+  return String(texto || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " e ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function tokensMusica(texto) {
+  return slugMusica(texto)
+    .split("-")
+    .filter((token) => token && !PALAVRAS_IGNORADAS_MUSICA.has(token));
+}
+
+function decodificarEntidadesHtml(texto) {
+  return String(texto)
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      try {
+        return String.fromCodePoint(parseInt(hex, 16));
+      } catch {
+        return "";
+      }
+    })
+    .replace(/&#(\d+);/g, (_, num) => {
+      try {
+        return String.fromCodePoint(Number(num));
+      } catch {
+        return "";
+      }
+    })
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&quot;/gi, '"')
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
+function extrairCifraDoHtml(html) {
+  const marcador = html.indexOf('data-chord-content="true"');
+  if (marcador === -1) return null;
+  const inicio = html.lastIndexOf("<pre", marcador);
+  const fim = html.indexOf("</pre>", marcador);
+  if (inicio === -1 || fim === -1) return null;
+
+  const pre = html.slice(inicio, fim + 6);
+  const acordes = Array.from(
+    new Set(Array.from(pre.matchAll(/data-chord-name="([^"]+)"/g), (m) => m[1]))
+  );
+
+  const texto = decodificarEntidadesHtml(
+    pre
+      .replace(/<div class="tabs">[\s\S]*?<\/div>/g, "")
+      .replace(/<b[^>]*data-chord-name="[^"]*"[^>]*>[^<]*<\/b>/g, (tag) => {
+        const nome = tag.match(/data-chord-name="([^"]*)"/);
+        return nome ? nome[1] : "";
+      })
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/div>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+  )
+    .replace(/(\p{L})_+(\p{L})/gu, "$1$2")
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((linha) => linha.replace(/[ \t]+$/, "").replace(/^\u200b+/, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  if (!texto) return null;
+  return { cifra: texto, acordes };
+}
+
+async function buscarMusicasOnline(termo) {
+  const chave = "busca:" + termo.toLowerCase();
+  const cache = lerCacheMusica(chave);
+  if (cache !== undefined) return cache;
+
+  let resp;
+  try {
+    resp = await fetch("https://api.lyrics.ovh/suggest/" + encodeURIComponent(termo), {
+      headers: CABECALHOS_MUSICA,
+      signal: AbortSignal.timeout(12000)
+    });
+  } catch {
+    throw Object.assign(new Error("A busca de músicas não respondeu. Tente novamente."), { status: 502 });
+  }
+  if (!resp.ok) {
+    throw Object.assign(new Error("A busca de músicas está indisponível agora."), { status: 502 });
+  }
+
+  const json = await resp.json().catch(() => ({}));
+  const vistos = new Set();
+  const resultados = [];
+  for (const item of Array.isArray(json.data) ? json.data : []) {
+    const titulo = String(item.title_short || item.title || "").trim();
+    const artista = String(item.artist?.name || "").trim();
+    if (!titulo || !artista) continue;
+    const id = (artista + "|" + titulo).toLowerCase();
+    if (vistos.has(id)) continue;
+    vistos.add(id);
+    resultados.push({ titulo, artista });
+    if (resultados.length >= 10) break;
+  }
+
+  salvarCacheMusica(chave, resultados);
+  return resultados;
+}
+
+async function localizarCifraClube(artista, titulo) {
+  const chave = "cifra:" + artista.toLowerCase() + "|" + titulo.toLowerCase();
+  const cache = lerCacheMusica(chave);
+  if (cache !== undefined) return cache;
+
+  const artistaSlug = slugMusica(artista);
+  const alvo = tokensMusica(titulo);
+  const candidatos = [];
+
+  if (artistaSlug && alvo.length) {
+    try {
+      const resp = await fetch(`https://www.cifraclub.com.br/${artistaSlug}/`, {
+        headers: CABECALHOS_MUSICA,
+        signal: AbortSignal.timeout(12000)
+      });
+      if (resp.ok) {
+        const html = await resp.text();
+        const regex = new RegExp(`href="/${artistaSlug}/([a-z0-9-]+)/"`, "g");
+        const vistos = new Set();
+        let melhor = "";
+        let melhorNota = 0;
+        for (const m of html.matchAll(regex)) {
+          const slug = m[1];
+          if (vistos.has(slug)) continue;
+          vistos.add(slug);
+          const partes = new Set(
+            slug.split("-").filter((t) => t && !PALAVRAS_IGNORADAS_MUSICA.has(t))
+          );
+          const nota = alvo.filter((t) => partes.has(t)).length / alvo.length;
+          if (nota > melhorNota) {
+            melhorNota = nota;
+            melhor = slug;
+          }
+        }
+        if (melhor && melhorNota >= 0.6) candidatos.push(melhor);
+      }
+    } catch {
+      // Segue para as tentativas de URL direta
+    }
+  }
+
+  for (const slug of [slugMusica(titulo), alvo.join("-")]) {
+    if (slug && !candidatos.includes(slug)) candidatos.push(slug);
+  }
+
+  for (const slugTitulo of candidatos.slice(0, 4)) {
+    const url = `https://www.cifraclub.com.br/${artistaSlug}/${slugTitulo}/`;
+    try {
+      const resp = await fetch(url, {
+        headers: CABECALHOS_MUSICA,
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!resp.ok) continue;
+      const html = await resp.text();
+      const extraido = extrairCifraDoHtml(html);
+      if (!extraido) continue;
+      const achado = { cifra: extraido.cifra, acordes: extraido.acordes, url };
+      salvarCacheMusica(chave, achado);
+      return achado;
+    } catch {
+      // Tenta o próximo candidato
+    }
+  }
+
+  salvarCacheMusica(chave, null);
+  return null;
+}
+
+async function obterLetraOnline(artista, titulo) {
+  const chave = "letra:" + artista.toLowerCase() + "|" + titulo.toLowerCase();
+  const cache = lerCacheMusica(chave);
+  if (cache !== undefined) return cache;
+
+  let letra = "";
+  try {
+    const resp = await fetch(
+      "https://api.lyrics.ovh/v1/" + encodeURIComponent(artista) + "/" + encodeURIComponent(titulo),
+      { headers: CABECALHOS_MUSICA, signal: AbortSignal.timeout(12000) }
+    );
+    if (resp.ok) {
+      const json = await resp.json().catch(() => ({}));
+      letra = String(json.lyrics || "")
+        .replace(/\r/g, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }
+  } catch {
+    letra = "";
+  }
+
+  salvarCacheMusica(chave, letra);
+  return letra;
+}
+
+async function montarAulaMusica(artista, titulo) {
+  const [cifra, letra] = await Promise.all([
+    localizarCifraClube(artista, titulo),
+    obterLetraOnline(artista, titulo)
+  ]);
+
+  if (!cifra && !letra) {
+    throw Object.assign(
+      new Error(`Não encontrei cifra nem letra para "${titulo}" (${artista}). Tente buscar pelo nome exato da música.`),
+      { status: 404 }
+    );
+  }
+
+  return {
+    titulo,
+    artista,
+    cifra: cifra?.cifra || "",
+    acordes: cifra?.acordes || [],
+    urlCifra: cifra?.url || "",
+    letra,
+    fonte: cifra ? "Cifra Club" : "Lyrics.ovh"
+  };
+}
+
 async function tratarRotasApi(req, res, urlObj, env) {
   const pathname = urlObj.pathname;
 
@@ -558,14 +991,30 @@ async function tratarRotasApi(req, res, urlObj, env) {
       return true;
     }
 
-    req.resume();
+    let opcoesVoz = {};
+    try {
+      const corpo = await lerCorpoJson(req);
+      if (corpo.modo === "violao") {
+        opcoesVoz = {
+          modo: "violao",
+          contexto: {
+            titulo: String(corpo.contexto?.titulo || ""),
+            artista: String(corpo.contexto?.artista || ""),
+            acordes: Array.isArray(corpo.contexto?.acordes) ? corpo.contexto.acordes : []
+          }
+        };
+      }
+    } catch {
+      opcoesVoz = {};
+    }
+
     if (!permitirCriarTokenGemini(identificarCliente(req))) {
       enviarJson(res, 429, { erro: "Muitas sessões iniciadas. Aguarde alguns minutos e tente novamente." });
       return true;
     }
 
     try {
-      const sessao = await criarTokenGeminiLive(env);
+      const sessao = await criarTokenGeminiLive(env, opcoesVoz);
       enviarJson(res, 200, sessao);
     } catch (erro) {
       enviarJson(res, erro.status || 500, { erro: erro.message || "Falha ao criar sessão do Gemini Live." });
@@ -642,6 +1091,37 @@ async function tratarRotasApi(req, res, urlObj, env) {
     }
   }
 
+  if (req.method === "GET" && pathname === "/api/musica/buscar") {
+    const termo = (urlObj.searchParams.get("q") || "").trim();
+    if (termo.length < 2) {
+      enviarJson(res, 400, { erro: "Digite o nome da música ou do artista." });
+      return true;
+    }
+    try {
+      const resultados = await buscarMusicasOnline(termo);
+      enviarJson(res, 200, { resultados });
+    } catch (erro) {
+      enviarJson(res, erro.status || 502, { erro: erro.message || "Falha ao buscar músicas." });
+    }
+    return true;
+  }
+
+  if (req.method === "GET" && pathname === "/api/musica/aula") {
+    const artista = (urlObj.searchParams.get("artista") || "").trim();
+    const titulo = (urlObj.searchParams.get("titulo") || "").trim();
+    if (!artista || !titulo) {
+      enviarJson(res, 400, { erro: "Informe o artista e a música." });
+      return true;
+    }
+    try {
+      const aula = await montarAulaMusica(artista, titulo);
+      enviarJson(res, 200, aula);
+    } catch (erro) {
+      enviarJson(res, erro.status || 502, { erro: erro.message || "Falha ao montar a aula." });
+    }
+    return true;
+  }
+
   if (req.method === "POST" && pathname === "/api/chat") {
     let emModoStream = false;
     try {
@@ -690,6 +1170,21 @@ async function tratarRotasApi(req, res, urlObj, env) {
       }
       return true;
     }
+  }
+
+  if (req.method === "POST" && pathname === "/api/imagem") {
+    try {
+      const corpo = await lerCorpoJson(req);
+      const resultado = await gerarImagemComFallback(corpo, env);
+      enviarJson(res, 200, resultado);
+    } catch (err) {
+      enviarJson(res, err.status || 500, {
+        erro: err.message || "Erro ao gerar imagem.",
+        codigo: err.codigo || "",
+        link: err.link || ""
+      });
+    }
+    return true;
   }
 
   return false;

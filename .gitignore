@@ -44,3 +44,6 @@ desktop.ini
 *~
 .vercel
 .env*
+
+# APKs gerados
+WillIAn-*.apk
