@@ -242,7 +242,7 @@ export async function iniciarVozAoVivo({
     ws.send(
       JSON.stringify({
         realtimeInput: {
-          mediaChunks: [{ mimeType: "audio/pcm;rate=16000", data: floatParaBase64Pcm16(amostras) }]
+          audio: { mimeType: "audio/pcm;rate=16000", data: floatParaBase64Pcm16(amostras) }
         }
       })
     );
