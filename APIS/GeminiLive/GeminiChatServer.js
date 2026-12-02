@@ -1,4 +1,51 @@
-const MODELO_GEMINI_CHAT_PADRAO = "gemini-2.5-flash";
+const MODELO_GEMINI_CHAT_PADRAO = "gemini-3.5-flash-lite";
+
+function instrucaoPesquisaWebProfunda() {
+  const hoje = new Date().toISOString().slice(0, 10);
+  return [
+    `Modo Pesquisa na Web Profunda ativado (data atual: ${hoje}).`,
+    "Realize buscas abrangentes e complementares na web usando a ferramenta google_search, cruzando múltiplas fontes confiáveis e priorizando informações recentes.",
+    "Entregue a resposta mais completa, detalhada e bem estruturada possível em Markdown:",
+    "- **Resumo Executivo**: síntese clara e direta da resposta principal.",
+    "- **Análise Detalhada**: seções e subseções aprofundadas com contexto, mecanismos, especificações técnicas, histórico recente, causas e impactos.",
+    "- **Dados, Números e Comparações**: valores exatos, datas, versões, estatísticas, prós e contras; use tabelas Markdown quando comparar opções ou métricas.",
+    "- **Nuances, Limitações ou Divergências**: aponte se houver informações conflitantes entre fontes, requisitos ou ressalvas importantes.",
+    "- **Conclusão / Recomendações Práticas**: próximos passos objetivos quando aplicável.",
+    "Baseie todas as afirmações factuais, datas e números nas fontes consultadas; nunca invente URLs ou dados não verificados."
+  ].join("\n");
+}
+
+function extrairDominio(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
+function extrairGroundingWeb(dados) {
+  const meta = dados?.candidates?.[0]?.groundingMetadata;
+  if (!meta) return { fontes: [], buscasWeb: [] };
+
+  const buscasWeb = Array.isArray(meta.webSearchQueries)
+    ? [...new Set(meta.webSearchQueries.map((q) => String(q || "").trim()).filter(Boolean))]
+    : [];
+
+  const vistos = new Set();
+  const fontes = [];
+  if (Array.isArray(meta.groundingChunks)) {
+    for (const chunk of meta.groundingChunks) {
+      const uri = chunk?.web?.uri;
+      if (!uri || vistos.has(uri)) continue;
+      vistos.add(uri);
+      const dominio = extrairDominio(uri);
+      const titulo = String(chunk?.web?.title || dominio || "Fonte da Web").trim();
+      fontes.push({ titulo, url: uri, dominio });
+    }
+  }
+
+  return { fontes, buscasWeb };
+}
 
 function normalizarHistorico(historico) {
   if (!Array.isArray(historico)) return [];
@@ -50,13 +97,18 @@ export async function enviarChatGeminiServidor({
   const corpo = {
     contents,
     generationConfig: {
-      temperature: temperatura,
-      maxOutputTokens: 4096
+      temperature: webSearch ? 0.5 : temperatura,
+      maxOutputTokens: webSearch ? 8192 : 4096
     }
   };
 
-  if (systemInstruction) {
-    corpo.systemInstruction = { parts: [{ text: systemInstruction }] };
+  const instrucaoFinal = [systemInstruction, webSearch ? instrucaoPesquisaWebProfunda() : ""]
+    .map((item) => String(item || "").trim())
+    .filter(Boolean)
+    .join("\n\n");
+
+  if (instrucaoFinal) {
+    corpo.systemInstruction = { parts: [{ text: instrucaoFinal }] };
   }
   if (webSearch) {
     corpo.tools = [{ google_search: {} }];
@@ -71,7 +123,7 @@ export async function enviarChatGeminiServidor({
         "x-goog-api-key": apiKey
       },
       body: JSON.stringify(corpo),
-      signal: AbortSignal.timeout(30000)
+      signal: AbortSignal.timeout(webSearch ? 55000 : 30000)
     });
   } catch (erro) {
     if (erro?.name === "TimeoutError" || erro?.name === "AbortError") {
@@ -116,10 +168,14 @@ export async function enviarChatGeminiServidor({
     throw erroVazio;
   }
 
+  const { fontes, buscasWeb } = webSearch ? extrairGroundingWeb(dados) : { fontes: [], buscasWeb: [] };
+
   return {
     provedor: "Gemini",
     modelo: model,
     resposta: texto,
+    fontes,
+    buscasWeb,
     usage: dados?.usageMetadata || null
   };
 }

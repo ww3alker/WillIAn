@@ -231,7 +231,7 @@ async function consumirSseChat(resposta, onChunk, signal) {
   const decoder = new TextDecoder("utf-8");
   let textoCompleto = "";
   let buffer = "";
-  let meta = { provedor: "", modelo: "", tokens: null, duracaoMs: 0 };
+  let meta = { provedor: "", modelo: "", tokens: null, duracaoMs: 0, fontes: [], buscasWeb: [] };
   let finalizado = false;
 
   const processarEvento = async (eventoBruto) => {
@@ -259,6 +259,8 @@ async function consumirSseChat(resposta, onChunk, signal) {
     if (json.modelo) meta.modelo = json.modelo;
     if (json.usage) meta.tokens = json.usage;
     if (json.duracaoMs) meta.duracaoMs = Number(json.duracaoMs);
+    if (Array.isArray(json.fontes)) meta.fontes = json.fontes;
+    if (Array.isArray(json.buscasWeb)) meta.buscasWeb = json.buscasWeb;
 
     if (typeof json.texto === "string" && json.done) {
       textoCompleto = json.texto || textoCompleto;
@@ -266,7 +268,7 @@ async function consumirSseChat(resposta, onChunk, signal) {
       textoCompleto += json.delta;
     }
 
-    if ((json.delta || json.done) && typeof onChunk === "function") {
+    if ((json.delta || json.done || json.fase === "fontes_prontas") && typeof onChunk === "function") {
       await onChunk(json.delta || "", textoCompleto, meta);
     }
   };
@@ -310,24 +312,16 @@ export async function enviarChatServidorStream(
     reasoningLevel: opcoes.reasoningLevel || "Alto",
     temperature: opcoes.temperature,
     maxTokens: opcoes.maxTokens,
+    webSearch: Boolean(opcoes.webSearch),
     stream: usarStream
   };
 
-  let resposta = await fetch("/api/chat", {
+  const resposta = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal: opcoes.signal,
     body: JSON.stringify(payload)
   });
-
-  if (!resposta.ok && [403, 404].includes(resposta.status)) {
-    resposta = await fetch("/api/gemini/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: opcoes.signal,
-      body: JSON.stringify(payload)
-    });
-  }
 
   const contentType = resposta.headers.get("content-type") || "";
 
@@ -343,25 +337,16 @@ export async function enviarChatServidorStream(
   let dadosJson = null;
 
   if (contentType.includes("text/event-stream") && resposta.body) {
-    try {
-      const resultado = await consumirSseChat(resposta, onChunk, opcoes.signal);
-      return {
-        texto: resultado.texto || "Sem resposta textual retornada pelo modelo.",
-        provedor: resultado.provedor || "UnoRouter",
-        modelo: resultado.modelo || modeloSelecionado,
-        tokens: resultado.tokens,
-        duracaoMs: resultado.duracaoMs
-      };
-    } catch (erroStream) {
-      const fallback = await fetch("/api/gemini/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: opcoes.signal,
-        body: JSON.stringify(payload)
-      });
-      if (!fallback.ok) throw erroStream;
-      dadosJson = await fallback.json();
-    }
+    const resultado = await consumirSseChat(resposta, onChunk, opcoes.signal);
+    return {
+      texto: resultado.texto || "Sem resposta textual retornada pelo modelo.",
+      provedor: resultado.provedor || "UnoRouter",
+      modelo: resultado.modelo || modeloSelecionado,
+      tokens: resultado.tokens,
+      duracaoMs: resultado.duracaoMs,
+      fontes: resultado.fontes || [],
+      buscasWeb: resultado.buscasWeb || []
+    };
   }
 
   const dados = dadosJson || await resposta.json();
@@ -374,7 +359,9 @@ export async function enviarChatServidorStream(
     provedor: dados?.provedor || "UnoRouter",
     modelo: dados?.modelo || modeloSelecionado,
     tokens: dados?.usage,
-    duracaoMs: dados?.duracaoMs
+    duracaoMs: dados?.duracaoMs,
+    fontes: Array.isArray(dados?.fontes) ? dados.fontes : [],
+    buscasWeb: Array.isArray(dados?.buscasWeb) ? dados.buscasWeb : []
   };
 }
 

@@ -8,6 +8,7 @@ import {
   obterConfiguracaoGeminiLive
 } from "./APIS/GeminiLive/GeminiLiveServer.js";
 import { enviarChatGeminiServidor } from "./APIS/GeminiLive/GeminiChatServer.js";
+import { pesquisarWebProfunda, montarInstrucaoPesquisaWeb } from "./APIS/WebSearch/WebSearchServer.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -478,35 +479,66 @@ async function executarChatUnoRouter(reqBody, rota, env, resSse = null) {
   messages.push({ role: "user", content: reqBody.prompt });
 
   const stream = Boolean(resSse);
-  const respUno = await fetch(baseUrl + "/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Bearer " + apiKey
-    },
-    body: JSON.stringify({
-      model: rota.modeloReal,
-      messages,
-      temperature: reqBody.temperature ?? rota.temperature,
-      max_tokens: reqBody.maxTokens ?? 4096,
-      stream
-    })
-  });
+  const candidatosModelo = [
+    rota.modeloReal,
+    ...["gpt-4o:free", "deepseek-v4.1-flash:free", "gpt-5.4-mini:free"].filter((m) => m !== rota.modeloReal)
+  ];
 
-  if (!respUno.ok) {
+  let respUno = null;
+  let modeloUsado = rota.modeloReal;
+  let ultimoErro = null;
+
+  for (const candidato of candidatosModelo) {
+    modeloUsado = candidato;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("Timeout ao aguardar resposta da UnoRouter.")), 15000);
+    try {
+      respUno = await fetch(baseUrl + "/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + apiKey
+        },
+        body: JSON.stringify({
+          model: candidato,
+          messages,
+          temperature: reqBody.temperature ?? rota.temperature,
+          max_tokens: reqBody.maxTokens ?? 4096,
+          stream
+        }),
+        signal: controller.signal
+      });
+    } catch (errFetch) {
+      clearTimeout(timer);
+      ultimoErro = Object.assign(new Error(errFetch?.message || "Timeout ao conectar à UnoRouter."), { status: 504 });
+      respUno = null;
+      continue;
+    }
+    clearTimeout(timer);
+
+    if (respUno.ok) break;
+
     const errJson = await respUno.json().catch(() => ({}));
     const codigo = errJson?.error?.code || "";
     let mensagem = errJson?.error?.message || `Erro na UnoRouter (HTTP ${respUno.status})`;
     if (codigo === "own_purpose_objected") {
-      mensagem = `O modelo ${rota.modeloReal} está bloqueado pelo "Objection switch" da conta UnoRouter. Desative a opção em https://unorouter.com/consents e tente novamente.`;
+      mensagem = `O modelo ${candidato} está bloqueado pelo "Objection switch" da conta UnoRouter. Desative a opção em https://unorouter.com/consents e tente novamente.`;
     } else if (codigo === "consent_required" || codigo === "consent_business") {
-      mensagem = `É necessário aceitar os termos da UnoRouter para usar ${rota.modeloReal}. Ajuste em https://unorouter.com/consents`;
+      mensagem = `É necessário aceitar os termos da UnoRouter para usar ${candidato}. Ajuste em https://unorouter.com/consents`;
     }
-    throw Object.assign(new Error(mensagem), {
+    ultimoErro = Object.assign(new Error(mensagem), {
       status: respUno.status,
       codigo,
       link: "https://unorouter.com/consents"
     });
+
+    if (![429, 500, 502, 503, 504].includes(respUno.status)) {
+      throw ultimoErro;
+    }
+  }
+
+  if (!respUno || !respUno.ok) {
+    throw ultimoErro || Object.assign(new Error("Nenhum modelo da UnoRouter respondeu."), { status: 503 });
   }
 
   if (!stream) {
@@ -514,7 +546,7 @@ async function executarChatUnoRouter(reqBody, rota, env, resSse = null) {
     const conteudo = dadosUno?.choices?.[0]?.message?.content || "";
     return {
       provedor: "UnoRouter",
-      modelo: dadosUno?.model || rota.modeloReal,
+      modelo: dadosUno?.model || modeloUsado,
       resposta: conteudo
     };
   }
@@ -1148,6 +1180,7 @@ async function tratarRotasApi(req, res, urlObj, env) {
       }
 
       const rota = resolverModeloExecucao(model, prompt, reasoningLevel);
+      const usarWebSearch = Boolean(corpo.webSearch);
 
       if (emModoStream) {
         res.writeHead(200, {
@@ -1155,13 +1188,32 @@ async function tratarRotasApi(req, res, urlObj, env) {
           "Cache-Control": "no-cache, no-transform",
           Connection: "keep-alive"
         });
+      }
 
+      let pesquisa = null;
+      if (usarWebSearch) {
+        pesquisa = await pesquisarWebProfunda(prompt, { maxPaginas: 4 });
+        if (emModoStream) {
+          enviarEventoSse(res, {
+            fase: "fontes_prontas",
+            fontes: pesquisa.fontes,
+            buscasWeb: pesquisa.buscasWeb
+          });
+        }
+        corpo.systemInstruction = montarInstrucaoPesquisaWeb(pesquisa.contextoWeb, corpo.systemInstruction);
+        corpo.maxTokens = corpo.maxTokens || 6144;
+        if (corpo.temperature == null) corpo.temperature = 0.45;
+      }
+
+      if (emModoStream) {
         const resultado = await executarChatUnoRouter(corpo, rota, env, res);
         enviarEventoSse(res, {
           done: true,
           provedor: resultado.provedor,
           modelo: resultado.modelo,
-          texto: resultado.resposta
+          texto: resultado.resposta,
+          fontes: pesquisa?.fontes || [],
+          buscasWeb: pesquisa?.buscasWeb || []
         });
         res.write("data: [DONE]\n\n");
         res.end();
@@ -1169,7 +1221,11 @@ async function tratarRotasApi(req, res, urlObj, env) {
       }
 
       const resultado = await executarChatUnoRouter(corpo, rota, env, null);
-      enviarJson(res, 200, resultado);
+      enviarJson(res, 200, {
+        ...resultado,
+        fontes: pesquisa?.fontes || [],
+        buscasWeb: pesquisa?.buscasWeb || []
+      });
       return true;
     } catch (err) {
       if (emModoStream && res.headersSent) {

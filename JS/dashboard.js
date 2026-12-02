@@ -415,6 +415,106 @@ function novaConversa() {
 
 /* ========================= Feed ========================= */
 
+function faviconUrl(dominio) {
+  if (!dominio) return "";
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(dominio)}&sz=64`;
+}
+
+function renderizarPilulaPesquisando(mensagem) {
+  const fontes = Array.isArray(mensagem.fontes) ? mensagem.fontes.filter((f) => f && f.dominio) : [];
+  const icones = fontes.length
+    ? fontes
+        .slice(0, 4)
+        .map(
+          (f, i) =>
+            `<span class="web-pill-ico" style="--idx:${i}"><img src="${escaparHtml(
+              faviconUrl(f.dominio)
+            )}" alt="" loading="lazy" /></span>`
+        )
+        .join("")
+    : `<span class="web-pill-ico web-pill-placeholder" style="--idx:0"></span>
+       <span class="web-pill-ico web-pill-placeholder" style="--idx:1"></span>
+       <span class="web-pill-ico web-pill-placeholder" style="--idx:2"></span>`;
+
+  return `<div class="web-searching-pill" role="status" aria-live="polite">
+    <span class="web-searching-inner">
+      <span class="web-searching-text">Pesquisando</span>
+      <span class="web-searching-icons">${icones}</span>
+    </span>
+  </div>`;
+}
+
+function aplicarCitacoesInline(html, fontes) {
+  if (!html || !Array.isArray(fontes) || !fontes.length) return html;
+  const partes = String(html).split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/gi);
+  return partes
+    .map((parte, idx) => {
+      if (idx % 2 === 1) return parte;
+      return parte.replace(/\[(\d{1,2})\]/g, (match, numStr) => {
+        const fonte = fontes[Number(numStr) - 1];
+        if (!fonte || !fonte.url) return match;
+        const nome = (fonte.dominio || "Fonte").replace(/\.(com|org|net|br|io|dev|gov).*$/i, "");
+        const fav = faviconUrl(fonte.dominio);
+        return `<a class="inline-source-pill" href="${escaparHtml(fonte.url)}" target="_blank" rel="noopener noreferrer" title="${escaparHtml(fonte.titulo || fonte.url)}">${
+          fav ? `<img src="${escaparHtml(fav)}" alt="" loading="lazy" />` : ""
+        }<span>${escaparHtml(nome || fonte.dominio)}</span></a>`;
+      });
+    })
+    .join("");
+}
+
+function renderizarCorpoMensagem(mensagem) {
+  if (mensagem.pendente) {
+    if (mensagem.webSearch) return renderizarPilulaPesquisando(mensagem);
+    return `<p class="pendente">${escaparHtml(mensagem.pendente)}</p>`;
+  }
+  const html = renderizarMarkdown(mensagem.text || "");
+  return aplicarCitacoesInline(html, mensagem.fontes);
+}
+
+function renderizarResultadosWeb(mensagem) {
+  const buscasWeb = Array.isArray(mensagem.buscasWeb) ? mensagem.buscasWeb.filter(Boolean) : [];
+  const fontes = Array.isArray(mensagem.fontes) ? mensagem.fontes.filter((f) => f && f.url) : [];
+  if (mensagem.streaming || (!buscasWeb.length && !fontes.length)) return "";
+
+  return `<div class="web-grounding">
+    ${
+      fontes.length
+        ? `<div class="web-results-header">Resultados rápidos da Web:</div>
+           <div class="web-cards-row">${fontes
+             .slice(0, 8)
+             .map((f) => {
+               const fav = faviconUrl(f.dominio);
+               const titulo = f.titulo || f.dominio || "Fonte da Web";
+               const trecho = f.trecho || f.url;
+               const urlCurta = f.url.replace(/^https?:\/\//i, "").slice(0, 44);
+               return `<a class="web-card" href="${escaparHtml(f.url)}" target="_blank" rel="noopener noreferrer" title="${escaparHtml(f.url)}">
+                 <div class="web-card-title">${escaparHtml(titulo)}</div>
+                 <div class="web-card-snippet">${escaparHtml(trecho)}</div>
+                 <div class="web-card-footer">
+                   ${fav ? `<img class="web-card-fav" src="${escaparHtml(fav)}" alt="" loading="lazy" />` : ""}
+                   <span class="web-card-domain">${escaparHtml(f.dominio || "web")}</span>
+                   <span class="web-card-sep">·</span>
+                   <span class="web-card-url">${escaparHtml(urlCurta)}</span>
+                 </div>
+               </a>`;
+             })
+             .join("")}</div>`
+        : ""
+    }
+    ${
+      buscasWeb.length
+        ? `<div class="web-queries">
+            <span class="web-grounding-label">Consultas na web</span>
+            <div class="web-query-list">${buscasWeb
+              .map((q) => `<span class="web-query-chip">${escaparHtml(q)}</span>`)
+              .join("")}</div>
+          </div>`
+        : ""
+    }
+  </div>`;
+}
+
 function mensagemHtml(mensagem, indice) {
   const anexos = (mensagem.anexos || [])
     .map((anexo) => {
@@ -433,20 +533,36 @@ function mensagemHtml(mensagem, indice) {
     mensagem.modelo ||
     estado.modelos.find((m) => m.id === estado.modelo)?.nome ||
     "";
-  const metaTags = [modeloNome, mensagem.provedor]
+  const metaTags = [modeloNome, mensagem.provedor, mensagem.webSearch ? "Pesquisa Web" : ""]
     .filter(Boolean)
     .map((t) => `<span>${escaparHtml(t)}</span>`)
     .join("");
 
-  const corpo = mensagem.pendente
-    ? `<p class="pendente">${escaparHtml(mensagem.pendente)}</p>`
-    : renderizarMarkdown(mensagem.text || "");
+  const corpo = renderizarCorpoMensagem(mensagem);
+  const blocoWeb = renderizarResultadosWeb(mensagem);
+  const fontes = Array.isArray(mensagem.fontes) ? mensagem.fontes.filter((f) => f && f.url) : [];
+  const stackFontes =
+    !mensagem.streaming && fontes.length
+      ? `<span class="web-sources-stack" title="${fontes.length} fontes consultadas">
+          ${fontes
+            .slice(0, 3)
+            .map(
+              (f) =>
+                `<img class="web-stack-fav" src="${escaparHtml(faviconUrl(f.dominio))}" alt="${escaparHtml(
+                  f.dominio || ""
+                )}" loading="lazy" />`
+            )
+            .join("")}
+          ${fontes.length > 3 ? `<span class="web-stack-more">+${fontes.length - 3}</span>` : ""}
+        </span>`
+      : "";
 
   const acoes =
     !mensagem.streaming && mensagem.text
       ? `<div class="msg-actions">
           <button type="button" class="msg-action" data-copiar="${indice}">Copiar</button>
           <button type="button" class="msg-action" data-canvas="${indice}">Abrir no canvas</button>
+          ${stackFontes}
         </div>`
       : "";
 
@@ -455,6 +571,7 @@ function mensagemHtml(mensagem, indice) {
     <div class="msg-body">
       <div class="msg-meta"><strong>WillIAn</strong>${metaTags}</div>
       <div class="md ${mensagem.streaming ? "streaming" : ""}">${corpo}</div>
+      ${blocoWeb}
       ${acoes}
     </div>
   </div>`;
@@ -490,9 +607,7 @@ function atualizarBolhaStreaming(indice) {
   const alvo = document.querySelector(`#feed-inner .msg-ai[data-idx="${indice}"] .md`);
   if (!alvo) return;
   alvo.classList.toggle("streaming", Boolean(mensagem.streaming));
-  alvo.innerHTML = mensagem.pendente
-    ? `<p class="pendente">${escaparHtml(mensagem.pendente)}</p>`
-    : renderizarMarkdown(mensagem.text || "");
+  alvo.innerHTML = renderizarCorpoMensagem(mensagem);
   rolarParaFim();
 }
 
@@ -755,12 +870,19 @@ async function montarInstrucaoSistema(pergunta) {
   return base;
 }
 
-async function enviarChatLegado(prompt, historico, onChunk, signal) {
+async function enviarChatLegado(prompt, historico, onChunk, signal, opcoes = {}) {
   const resposta = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal,
-    body: JSON.stringify({ prompt, model: estado.modelo, history: historico, stream: true })
+    body: JSON.stringify({
+      prompt,
+      model: estado.modelo,
+      history: historico,
+      systemInstruction: opcoes?.systemInstruction || "",
+      webSearch: Boolean(opcoes?.webSearch),
+      stream: true
+    })
   });
   if (!resposta.ok || !resposta.body) {
     const detalhe = await resposta.json().catch(() => ({}));
@@ -773,6 +895,8 @@ async function enviarChatLegado(prompt, historico, onChunk, signal) {
   let texto = "";
   let modelo = estado.modelo;
   let provedor = "UnoRouter";
+  let fontes = [];
+  let buscasWeb = [];
 
   while (true) {
     const { done, value } = await leitor.read();
@@ -790,6 +914,8 @@ async function enviarChatLegado(prompt, historico, onChunk, signal) {
         if (evento.error) throw new Error(evento.error);
         if (evento.modelo) modelo = evento.modelo;
         if (evento.provedor) provedor = evento.provedor;
+        if (Array.isArray(evento.fontes)) fontes = evento.fontes;
+        if (Array.isArray(evento.buscasWeb)) buscasWeb = evento.buscasWeb;
         if (evento.delta) {
           texto += evento.delta;
           onChunk(evento.delta, texto, { modelo, provedor });
@@ -799,7 +925,7 @@ async function enviarChatLegado(prompt, historico, onChunk, signal) {
       }
     }
   }
-  return { texto, modelo, provedor };
+  return { texto, modelo, provedor, fontes, buscasWeb };
 }
 
 async function enviarChatComImagens(prompt, historico, anexos, onChunk, opcoes) {
@@ -820,7 +946,13 @@ async function enviarChatComImagens(prompt, historico, anexos, onChunk, opcoes) 
   if (!resposta.ok) throw new Error(dados.erro || `Falha na requisição (HTTP ${resposta.status}).`);
   const texto = dados.resposta || "";
   onChunk(texto, texto);
-  return { texto, modelo: dados.modelo, provedor: dados.provedor || "Gemini" };
+  return {
+    texto,
+    modelo: dados.modelo,
+    provedor: dados.provedor || "Gemini",
+    fontes: Array.isArray(dados.fontes) ? dados.fontes : [],
+    buscasWeb: Array.isArray(dados.buscasWeb) ? dados.buscasWeb : []
+  };
 }
 
 async function enviarMensagem(textoForcado) {
@@ -836,12 +968,19 @@ async function enviarMensagem(textoForcado) {
     .filter((m) => m.text && !m.erro && !m.streaming)
     .map((m) => ({ papel: m.role === "user" ? "user" : "model", texto: m.text }));
 
+  const usarWebSearch = Boolean(estado.webSearch || estado.estudioChatModo === "shopping");
   conversa.mensagens.push({ role: "user", text: texto, anexos: anexosMensagem });
   const bolha = {
     role: "assistant",
     text: "",
     streaming: true,
-    pendente: estado.view === "sports" ? "Consultando a ESPN Brasil…" : ""
+    webSearch: usarWebSearch,
+    pendente:
+      estado.view === "sports"
+        ? "Consultando a ESPN Brasil…"
+        : usarWebSearch
+          ? "Pesquisando na web e analisando fontes…"
+          : ""
   };
   conversa.mensagens.push(bolha);
   const indiceBolha = conversa.mensagens.length - 1;
@@ -872,37 +1011,47 @@ async function enviarMensagem(textoForcado) {
 
   try {
     const systemInstruction = await montarInstrucaoSistema(texto || "análise dos anexos");
-    bolha.pendente = "";
-    atualizarBolhaStreaming(indiceBolha);
+    if (!usarWebSearch) {
+      bolha.pendente = "";
+      atualizarBolhaStreaming(indiceBolha);
+    }
 
-    const onChunk = (delta, completo) => {
-      bolha.text = completo || bolha.text + delta;
+    const onChunk = (delta, completo, meta) => {
+      if (meta?.fontes?.length) bolha.fontes = meta.fontes;
+      if (meta?.buscasWeb?.length) bolha.buscasWeb = meta.buscasWeb;
+      const proximoTexto = completo || bolha.text + delta;
+      if (proximoTexto) {
+        bolha.pendente = "";
+        bolha.text = proximoTexto;
+      }
+      ultimoFrameBolha = 0;
       atualizarBolhaStreaming(indiceBolha);
     };
     const opcoes = {
       systemInstruction,
       signal: estado.abort.signal,
       reasoningLevel: "Alto",
+      webSearch: usarWebSearch,
       attachments: anexosMensagem
         .filter((anexo) => anexo.tipo === "imagem" && anexo.dataUrl)
         .map((anexo) => ({ nome: anexo.nome, tipo: "imagem", mime: anexo.mime, dataUrl: anexo.dataUrl }))
     };
 
-    const usarWebSearch = Boolean(estado.webSearch || estado.estudioChatModo === "shopping");
     if (estado.estudioChatModo) {
       opcoes.systemInstruction = instrucaoEstudio(estado.estudioChatModo);
-      opcoes.webSearch = usarWebSearch;
     }
 
-    const resultado = opcoes.attachments.length || usarWebSearch
+    const resultado = opcoes.attachments.length
       ? await enviarChatComImagens(promptEnviado, historico, opcoes.attachments, onChunk, opcoes)
       : unoRouter
         ? await unoRouter.enviarChatUnoRouterStream(promptEnviado, estado.modelo, historico, onChunk, opcoes)
-        : await enviarChatLegado(promptEnviado, historico, onChunk, estado.abort.signal);
+        : await enviarChatLegado(promptEnviado, historico, onChunk, estado.abort.signal, opcoes);
 
     bolha.text = resultado?.texto || bolha.text || "Sem resposta textual retornada.";
     bolha.modelo = resultado?.modelo || estado.modelo;
     bolha.provedor = resultado?.provedor || "";
+    bolha.fontes = resultado?.fontes || [];
+    bolha.buscasWeb = resultado?.buscasWeb || [];
     bolha.streaming = false;
   } catch (erro) {
     bolha.streaming = false;
