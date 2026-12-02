@@ -1,0 +1,272 @@
+/* =========================================================================
+   WillIAn — Design Web Mobile (somente <= 768px)
+   Inspirado no Gemini e ChatGPT Mobile, separado do layout desktop.
+   ========================================================================= */
+
+html,
+body {
+  height: 100%;
+  overscroll-behavior-y: contain;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+/* Topbar minimalista estilo Gemini / ChatGPT */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: 54px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--bg);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.topbar .icon-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+}
+
+/* Drawer lateral deslizante */
+.sidebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: min(84vw, 320px);
+  z-index: 80;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 12px;
+  padding-top: max(12px, env(safe-area-inset-top));
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.sidebar .nav-item,
+.sidebar .new-chat,
+.sidebar .user-card {
+  min-height: 44px;
+  border-radius: 12px;
+}
+
+/* Área principal */
+.main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stage {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px 18px;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Boas-vindas / Hero limpo */
+.hero {
+  padding: 24px 8px 12px;
+  text-align: center;
+}
+
+.hero h1 {
+  font-size: clamp(22px, 6vw, 28px);
+  letter-spacing: -0.02em;
+}
+
+.sugestoes {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.sugestao-card {
+  border-radius: 16px;
+  padding: 12px 14px;
+  min-height: 48px;
+  text-align: left;
+}
+
+/* Stream de mensagens estilo ChatGPT / Gemini */
+.mensagens {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 12px;
+}
+
+.msg {
+  max-width: 100%;
+}
+
+.msg.user {
+  align-self: flex-end;
+  max-width: 84%;
+}
+
+.msg.user .msg-body {
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 11px 15px;
+  border-radius: 20px 20px 6px 20px;
+  font-size: 15px;
+  line-height: 1.48;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.msg.assistant {
+  align-self: stretch;
+}
+
+.msg.assistant .msg-body {
+  background: transparent;
+  border: 0;
+  padding: 2px 2px;
+  font-size: 15.5px;
+  line-height: 1.6;
+}
+
+.msg-actions {
+  margin-top: 6px;
+  gap: 4px;
+}
+
+.msg-actions button {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 999px;
+}
+
+/* Composer flutuante em pílula (ChatGPT / Gemini Mobile) */
+.composer-dock {
+  padding: 6px 10px calc(10px + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, var(--bg) 78%, transparent);
+}
+
+.composer {
+  position: relative;
+  overflow: visible;
+  border-radius: 26px;
+  padding: 8px 10px 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+
+.composer textarea,
+#input-prompt {
+  font-size: 16px;
+  line-height: 1.45;
+  max-height: 140px;
+  padding: 6px 2px;
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.composer-left,
+.composer-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chip-btn {
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.model-btn {
+  min-height: 36px;
+  max-width: 148px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+}
+
+.model-btn #modelo-atual {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.send-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.dock-hint {
+  display: none;
+}
+
+/* Overlay de voz (Gemini Live) em tela cheia no mobile */
+.voice-overlay {
+  padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+}
+
+.voice-top {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voice-modes {
+  order: 3;
+  width: 100%;
+  justify-content: center;
+}
+
+.voice-mode-btn {
+  flex: 1;
+  text-align: center;
+  min-height: 34px;
+}
+
+.voice-interview-setup {
+  padding: 10px;
+  gap: 8px;
+}
+
+.voice-interview-setup input,
+.voice-interview-setup select {
+  width: 100%;
+  min-height: 40px;
+  font-size: 16px;
+}
+
+.voice-interview-start {
+  width: 100%;
+  min-height: 42px;
+}
+
+.voz-texto input {
+  font-size: 16px;
+}
+
+/* Tabelas responsivas no mobile (ex: Shopping) */
+.msg.assistant .msg-body table {
+  display: block;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}

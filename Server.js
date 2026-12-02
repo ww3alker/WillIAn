@@ -1003,6 +1003,16 @@ async function tratarRotasApi(req, res, urlObj, env) {
             acordes: Array.isArray(corpo.contexto?.acordes) ? corpo.contexto.acordes : []
           }
         };
+      } else if (corpo.modo === "entrevista") {
+        opcoesVoz = {
+          modo: "entrevista",
+          contexto: {
+            cargo: String(corpo.contexto?.cargo || ""),
+            nivel: String(corpo.contexto?.nivel || ""),
+            estilo: String(corpo.contexto?.estilo || ""),
+            empresa: String(corpo.contexto?.empresa || "")
+          }
+        };
       }
     } catch {
       opcoesVoz = {};
@@ -1045,6 +1055,7 @@ async function tratarRotasApi(req, res, urlObj, env) {
         systemInstruction: corpo.systemInstruction,
         reasoningLevel: corpo.reasoningLevel,
         attachments: corpo.attachments,
+        webSearch: Boolean(corpo.webSearch),
         env
       });
       enviarJson(res, 200, resultado);

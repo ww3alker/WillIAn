@@ -1,4 +1,4 @@
-const MODELO_GEMINI_CHAT_PADRAO = "gemini-3.5-flash-lite";
+const MODELO_GEMINI_CHAT_PADRAO = "gemini-2.5-flash";
 
 function normalizarHistorico(historico) {
   if (!Array.isArray(historico)) return [];
@@ -29,6 +29,7 @@ export async function enviarChatGeminiServidor({
   systemInstruction = "",
   reasoningLevel = "Alto",
   attachments = [],
+  webSearch = false,
   env = {}
 }) {
   const apiKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY || env.VITE_GEMINI_API_KEY || "";
@@ -56,6 +57,9 @@ export async function enviarChatGeminiServidor({
 
   if (systemInstruction) {
     corpo.systemInstruction = { parts: [{ text: systemInstruction }] };
+  }
+  if (webSearch) {
+    corpo.tools = [{ google_search: {} }];
   }
 
   let resposta;

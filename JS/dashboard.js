@@ -812,7 +812,8 @@ async function enviarChatComImagens(prompt, historico, anexos, onChunk, opcoes) 
       history: historico,
       attachments: anexos,
       systemInstruction: opcoes.systemInstruction,
-      reasoningLevel: opcoes.reasoningLevel
+      reasoningLevel: opcoes.reasoningLevel,
+      webSearch: Boolean(opcoes.webSearch || estado.webSearch)
     })
   });
   const dados = await resposta.json().catch(() => ({}));
@@ -887,7 +888,13 @@ async function enviarMensagem(textoForcado) {
         .map((anexo) => ({ nome: anexo.nome, tipo: "imagem", mime: anexo.mime, dataUrl: anexo.dataUrl }))
     };
 
-    const resultado = opcoes.attachments.length
+    const usarWebSearch = Boolean(estado.webSearch || estado.estudioChatModo === "shopping");
+    if (estado.estudioChatModo) {
+      opcoes.systemInstruction = instrucaoEstudio(estado.estudioChatModo);
+      opcoes.webSearch = usarWebSearch;
+    }
+
+    const resultado = opcoes.attachments.length || usarWebSearch
       ? await enviarChatComImagens(promptEnviado, historico, opcoes.attachments, onChunk, opcoes)
       : unoRouter
         ? await unoRouter.enviarChatUnoRouterStream(promptEnviado, estado.modelo, historico, onChunk, opcoes)
@@ -1032,12 +1039,73 @@ function renderMenuModelos() {
   }
 }
 
+function limparPosicaoMenu(menu) {
+  if (!menu) return;
+  menu.style.position = "";
+  menu.style.left = "";
+  menu.style.right = "";
+  menu.style.top = "";
+  menu.style.bottom = "";
+  menu.style.width = "";
+  menu.style.maxWidth = "";
+  menu.style.maxHeight = "";
+  menu.style.transform = "";
+  menu.style.zIndex = "";
+}
+
+function ajustarMenuNaViewport(menu, âncora, { preferirCima = true } = {}) {
+  if (!menu || menu.hidden || !âncora) return;
+  limparPosicaoMenu(menu);
+
+  const margem = 12;
+  const rectÂncora = âncora.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const larguraIdeal = Math.min(340, vw - margem * 2);
+
+  menu.style.position = "fixed";
+  menu.style.zIndex = "80";
+  menu.style.width = `${larguraIdeal}px`;
+  menu.style.maxWidth = `${larguraIdeal}px`;
+  menu.style.right = "auto";
+  menu.style.left = `${margem}px`;
+  menu.style.top = "auto";
+  menu.style.bottom = "auto";
+  menu.style.maxHeight = "none";
+
+  const alturaNatural = Math.min(menu.scrollHeight || 420, Math.floor(vh * 0.62));
+  const espaçoCima = rectÂncora.top - margem;
+  const espaçoBaixo = vh - rectÂncora.bottom - margem;
+  const abrirCima = preferirCima
+    ? espaçoCima >= Math.min(alturaNatural, 200) || espaçoCima >= espaçoBaixo
+    : espaçoBaixo > espaçoCima;
+
+  let left = rectÂncora.right - larguraIdeal;
+  left = Math.min(Math.max(margem, left), vw - larguraIdeal - margem);
+  menu.style.left = `${Math.round(left)}px`;
+
+  if (abrirCima) {
+    const maxH = Math.max(140, Math.min(alturaNatural, espaçoCima));
+    menu.style.maxHeight = `${maxH}px`;
+    menu.style.top = "auto";
+    menu.style.bottom = `${Math.round(vh - rectÂncora.top + 8)}px`;
+  } else {
+    const maxH = Math.max(140, Math.min(alturaNatural, espaçoBaixo));
+    menu.style.maxHeight = `${maxH}px`;
+    menu.style.bottom = "auto";
+    menu.style.top = `${Math.round(rectÂncora.bottom + 8)}px`;
+  }
+}
+
 function selecionarModelo(id, tipo = "chat") {
   if (tipo === "imagem") {
     estado.modeloImagem = id;
     localStorage.setItem("willian_modelo_imagem", id);
     const menuStudio = $("studio-modelo-menu");
-    if (menuStudio) menuStudio.hidden = true;
+    if (menuStudio) {
+      menuStudio.hidden = true;
+      limparPosicaoMenu(menuStudio);
+    }
     $("studio-modelo-btn")?.setAttribute("aria-expanded", "false");
     renderStudioModelos();
     return;
@@ -1046,9 +1114,14 @@ function selecionarModelo(id, tipo = "chat") {
   localStorage.setItem("willian_modelo", id);
   $("modelo-atual").textContent = nomeModelo(id);
   const menuStudio = $("studio-modelo-menu");
-  if (menuStudio) menuStudio.hidden = true;
+  if (menuStudio) {
+    menuStudio.hidden = true;
+    limparPosicaoMenu(menuStudio);
+  }
   $("studio-modelo-btn")?.setAttribute("aria-expanded", "false");
-  $("menu-modelos").hidden = true;
+  const menuChat = $("menu-modelos");
+  menuChat.hidden = true;
+  limparPosicaoMenu(menuChat);
   $("btn-modelo").setAttribute("aria-expanded", "false");
   renderMenuModelos();
 }
@@ -2996,6 +3069,40 @@ function saudarProfessorViolao() {
   }
 }
 
+function ativarModoEstudioNoChat(chave) {
+  const meta = ESTUDIO_TOOLS[chave];
+  if (!meta) return;
+  estado.estudioChatModo = chave;
+  estado.estudioTool = chave;
+  mudarView("chat");
+  const input = $("input-prompt");
+  if (input) {
+    input.placeholder = meta.placeholder || "Pergunte qualquer coisa…";
+    let pill = $("chat-modo-ativo");
+    if (!pill && input.parentElement) {
+      pill = document.createElement("div");
+      pill.id = "chat-modo-ativo";
+      pill.className = "chat-modo-ativo";
+      pill.innerHTML = `<span id="chat-modo-nome"></span><button type="button" id="btn-limpar-modo-chat" aria-label="Remover modo">&times;</button>`;
+      input.parentElement.insertBefore(pill, input);
+      $("btn-limpar-modo-chat")?.addEventListener("click", desativarModoEstudioNoChat);
+    }
+    if (pill) {
+      $("chat-modo-nome").textContent = meta.chip;
+      pill.hidden = false;
+    }
+    input.focus();
+  }
+}
+
+function desativarModoEstudioNoChat() {
+  estado.estudioChatModo = "";
+  const pill = $("chat-modo-ativo");
+  if (pill) pill.hidden = true;
+  const input = $("input-prompt");
+  if (input) input.placeholder = "Pergunte qualquer coisa…";
+}
+
 async function abrirVoz(opcoes = {}) {
   if (estado.voz || estado.vozIniciando) return;
   if (!vozDisponivelNoNavegador()) {
@@ -3004,18 +3111,36 @@ async function abrirVoz(opcoes = {}) {
   }
 
   const modoViolao = opcoes.modo === "violao";
+  const modoEntrevista = opcoes.modo === "entrevista";
   estado.vozIniciando = true;
   falanteAtual = "";
   saudacaoProfessorFeita = false;
-  $("voz-titulo").textContent = modoViolao ? "WillIAn · Aula de violão" : "WillIAn Voz";
+  $("voz-titulo").textContent = modoViolao
+    ? "WillIAn · Aula de violão"
+    : modoEntrevista
+      ? `Entrevista · ${opcoes.contexto?.cargo || "Simulação"}`
+      : "WillIAn Voz";
   $("voice-overlay").classList.toggle("modo-violao", modoViolao);
+  $("voice-overlay").classList.toggle("modo-entrevista", modoEntrevista);
+  if ($("form-voz-entrevista")) $("form-voz-entrevista").hidden = !modoEntrevista;
+  document.querySelectorAll("#voz-modos .voice-mode-btn").forEach((btn) => {
+    const ativo = btn.dataset.vozModo === (modoEntrevista ? "entrevista" : "livre");
+    btn.classList.toggle("active", ativo);
+    btn.setAttribute("aria-selected", String(ativo));
+  });
   $("voz-transcript").innerHTML = "";
   $("input-voz-texto").value = "";
   $("voice-overlay").hidden = false;
   $("orb-voz").classList.add("ativo");
   atualizarBadgeVoz();
   iniciarTimerVoz();
-  statusVoz(modoViolao ? "Preparando o microfone para ouvir seu violão…" : "Preparando microfone…");
+  statusVoz(
+    modoViolao
+      ? "Preparando o microfone para ouvir seu violão…"
+      : modoEntrevista
+        ? "Preparando microfone para a entrevista…"
+        : "Preparando microfone…"
+  );
   atualizarVisibilidade();
 
   try {
@@ -3031,6 +3156,9 @@ async function abrirVoz(opcoes = {}) {
           if (modoViolao) {
             statusVoz("Ouvindo o violão — toque um acorde perto do microfone.");
             saudarProfessorViolao();
+          } else if (modoEntrevista) {
+            statusVoz("Entrevista iniciada — responda pelo microfone.");
+            estado.voz?.enviarTexto("Olá, estou pronto(a) para começar a entrevista.");
           } else {
             statusVoz(rotulosVoz.conectado);
           }
@@ -3552,6 +3680,46 @@ const ESTUDIO_TOOLS = {
       { rotulo: "Post para redes", sub: "Legenda", prompt: "Hoje é um dia muito especial pra gente, porque finalmente lançamos nossa nova plataforma!!" },
       { rotulo: "Carta", sub: "Formal", prompt: "Venho por meio desta solicitar a revisão do contrato assinado no mês passado, pois houveram mudanças no escopo." }
     ]
+  },
+  shopping: {
+    chip: "Shopping",
+    titulo: "E-commerce & Shopping",
+    subtitulo: "Pesquise qualquer produto e compare modelos e preços no Mercado Livre, Americanas, Amazon e mais.",
+    placeholder: "Digite o produto ou modelo (ex: Celular Samsung Galaxy S24)",
+    icone: "#i-busca",
+    tipo: "texto",
+    opcoes: [
+      {
+        id: "loja",
+        rotulo: "Lojas",
+        icone: "#i-busca",
+        padrao: "todas",
+        valores: [
+          ["todas", "Todas as lojas"],
+          ["mercadolivre", "Mercado Livre"],
+          ["americanas", "Americanas"],
+          ["amazon", "Amazon"],
+          ["magalu", "Magazine Luiza"]
+        ]
+      },
+      {
+        id: "ordenar",
+        rotulo: "Foco",
+        icone: "#i-spark",
+        padrao: "custo",
+        valores: [
+          ["custo", "Custo-benefício"],
+          ["menor", "Menor preço"],
+          ["melhor", "Melhor avaliação"]
+        ]
+      }
+    ],
+    exemplos: [
+      { rotulo: "Celular", sub: "Comparar modelos", prompt: "Celular intermediário até R$ 2.000 com boa câmera" },
+      { rotulo: "Notebook", sub: "Estudo e trabalho", prompt: "Notebook i5 ou Ryzen 5 com 16GB RAM" },
+      { rotulo: "Fone Bluetooth", sub: "Cancelamento de ruído", prompt: "Fone de ouvido Bluetooth com ANC" },
+      { rotulo: "Smart TV", sub: "50 ou 55 polegadas", prompt: "Smart TV 4K 55 polegadas" }
+    ]
   }
 };
 
@@ -3759,6 +3927,11 @@ function instrucaoEstudio(chave, meta) {
   if (chave === "gramatica") {
     const estilo = { revisao: "revisão leve, mantendo a voz do autor", reescrita: "reescrita completa para maior clareza" }[estado.estudioOpcoes.estilo] || "";
     return `${base} Corrija gramática, ortografia e clareza do texto do usuário (${estilo}), com registro ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Mostre a versão corrigida e uma lista curta de alterações.`;
+  }
+  if (chave === "shopping") {
+    const loja = rotuloOpcaoEstudio(meta, "loja");
+    const foco = rotuloOpcaoEstudio(meta, "ordenar");
+    return `${base} Pesquise na web o produto solicitado pelo usuário com foco em ${foco.toLowerCase()}, priorizando ${loja === "Todas as lojas" ? "Mercado Livre, Americanas, Amazon e Magazine Luiza" : loja}. Compare os principais modelos disponíveis, faixas de preço em reais (R$), especificações-chave e links ou referências reais encontradas. Apresente em tabela Markdown clara e uma recomendação final.`;
   }
   return base;
 }
@@ -4043,16 +4216,39 @@ function reiniciarFlashcards() {
   atualizarPlacarFlashcards();
 }
 
+function htmlPesquisandoWeb(shopping = false) {
+  const icones = shopping
+    ? `
+      <span class="web-searching-icon" style="background:#ee4d2d" title="Shopee">S</span>
+      <span class="web-searching-icon" style="background:#e60014" title="Americanas">a</span>
+      <span class="web-searching-icon" style="background:#ffe600;color:#2d3277" title="Mercado Livre">M</span>
+    `
+    : `
+      <span class="web-searching-icon" style="background:#4285f4" title="Google">G</span>
+      <span class="web-searching-icon" style="background:#10b981" title="Web">W</span>
+      <span class="web-searching-icon" style="background:#6366f1" title="Deep Research">R</span>
+    `;
+  return `<div class="web-searching-pill" role="status" aria-live="polite">
+    <span>Pesquisando</span>
+    <span class="web-searching-icons" aria-hidden="true">${icones}</span>
+  </div>`;
+}
+
 async function gerarTextoEstudio(texto, meta, chave) {
   const modoEscolha = chave === "flashcards" && estado.estudioOpcoes.modo === "escolha";
+  const modoShopping = chave === "shopping";
   const caixa = $("studio-result");
   caixa.hidden = false;
   caixa.innerHTML = `<article class="studio-card">
     <header class="studio-card-head">
       <span class="studio-card-tag">${escaparHtml(meta.chip)}</span>
-      <span class="studio-card-status gerando" id="studio-status">Gerando</span>
+      <span class="studio-card-status gerando" id="studio-status">${modoShopping ? "Pesquisando" : "Gerando"}</span>
     </header>
-    <div class="md studio-md" id="studio-saida"><p class="empty-note">${modoEscolha ? "Preparando os cartões com alternativas…" : "Preparando a resposta…"}</p></div>
+    <div class="md studio-md" id="studio-saida">${
+      modoShopping
+        ? htmlPesquisandoWeb(true)
+        : `<p class="empty-note">${modoEscolha ? "Preparando os cartões com alternativas…" : "Preparando a resposta…"}</p>`
+    }</div>
     <footer class="studio-card-foot" id="studio-foot" hidden>
       <span class="studio-card-tag" id="studio-modelo-tag">${escaparHtml(nomeModelo(estado.modelo))}</span>
       <div class="studio-card-btns">
@@ -4392,8 +4588,14 @@ function ligarEventos() {
   $("btn-modelo").addEventListener("click", (evento) => {
     evento.stopPropagation();
     const menu = $("menu-modelos");
-    menu.hidden = !menu.hidden;
-    $("btn-modelo").setAttribute("aria-expanded", String(!menu.hidden));
+    const abrir = menu.hidden;
+    menu.hidden = !abrir;
+    $("btn-modelo").setAttribute("aria-expanded", String(abrir));
+    if (abrir) {
+      requestAnimationFrame(() => ajustarMenuNaViewport(menu, $("btn-modelo"), { preferirCima: true }));
+    } else {
+      limparPosicaoMenu(menu);
+    }
   });
 
   $("menu-modelos").addEventListener("click", (evento) => {
@@ -4405,11 +4607,15 @@ function ligarEventos() {
 
   document.addEventListener("click", (evento) => {
     if (!evento.target.closest(".model-picker")) {
-      $("menu-modelos").hidden = true;
+      const menu = $("menu-modelos");
+      menu.hidden = true;
+      limparPosicaoMenu(menu);
       $("btn-modelo").setAttribute("aria-expanded", "false");
     }
     if (!evento.target.closest(".studio-model")) {
-      $("studio-modelo-menu").hidden = true;
+      const menuStudio = $("studio-modelo-menu");
+      menuStudio.hidden = true;
+      limparPosicaoMenu(menuStudio);
       $("studio-modelo-btn").setAttribute("aria-expanded", "false");
     }
     if (!evento.target.closest(".studio-composer")) {
@@ -4638,6 +4844,7 @@ function ligarEventos() {
     const view = evento.target.closest("[data-view]")?.dataset.view;
     const tool = evento.target.closest("[data-estudio]")?.dataset.estudio;
     const acao = evento.target.closest("[data-acao]")?.dataset.acao;
+    if (!view && !tool && !acao) return;
     $("menu-anexos").hidden = true;
     $("btn-anexar").setAttribute("aria-expanded", "false");
     if (view) mudarView(view);
@@ -4697,6 +4904,59 @@ function ligarEventos() {
   });
 
   $("btn-voz-rapida").addEventListener("click", abrirVoz);
+
+  $("btn-limpar-modo-chat")?.addEventListener("click", desativarModoEstudioNoChat);
+
+  $("btn-web-search")?.addEventListener("click", () => {
+    estado.webSearch = !estado.webSearch;
+    $("btn-web-search").classList.toggle("ativo", estado.webSearch);
+    $("btn-web-search").setAttribute("aria-pressed", String(estado.webSearch));
+    toast(estado.webSearch ? "Pesquisa na Web (Deep Research) ativada." : "Pesquisa na Web desativada.");
+  });
+
+  $("voz-modos")?.addEventListener("click", (evento) => {
+    const btn = evento.target.closest(".voice-mode-btn");
+    if (!btn) return;
+    const modo = btn.dataset.vozModo;
+    document.querySelectorAll("#voz-modos .voice-mode-btn").forEach((b) => {
+      const ativo = b === btn;
+      b.classList.toggle("active", ativo);
+      b.setAttribute("aria-selected", String(ativo));
+    });
+    if (modo === "entrevista") {
+      $("form-voz-entrevista").hidden = false;
+      if (estado.voz) {
+        estado.voz.encerrar("troca-modo");
+        finalizarVoz();
+      }
+      $("voz-titulo").textContent = "Entrevista · Simulação";
+      statusVoz("Configure a vaga acima e clique em Iniciar.");
+      $("entrevista-cargo")?.focus();
+    } else {
+      $("form-voz-entrevista").hidden = true;
+      if ($("voice-overlay").classList.contains("modo-entrevista")) {
+        estado.voz?.encerrar("troca-modo");
+        finalizarVoz();
+        abrirVoz();
+      }
+    }
+  });
+
+  $("form-voz-entrevista")?.addEventListener("submit", (evento) => {
+    evento.preventDefault();
+    const cargo = $("entrevista-cargo").value.trim() || "Desenvolvedor(a) Full Stack";
+    const nivel = $("entrevista-nivel").value;
+    const estilo = $("entrevista-estilo").value;
+    const empresa = $("entrevista-empresa").value.trim();
+    if (estado.voz) {
+      estado.voz.encerrar("troca-modo");
+      finalizarVoz();
+    }
+    abrirVoz({
+      modo: "entrevista",
+      contexto: { cargo, nivel, estilo, empresa }
+    });
+  });
   $("btn-fechar-voz").addEventListener("click", fecharVoz);
   $("btn-encerrar-voz").addEventListener("click", fecharVoz);
   $("btn-mudo").addEventListener("click", () => {
@@ -4856,8 +5116,14 @@ function ligarEventos() {
   $("studio-modelo-btn").addEventListener("click", (evento) => {
     evento.stopPropagation();
     const menu = $("studio-modelo-menu");
-    menu.hidden = !menu.hidden;
-    $("studio-modelo-btn").setAttribute("aria-expanded", String(!menu.hidden));
+    const abrir = menu.hidden;
+    menu.hidden = !abrir;
+    $("studio-modelo-btn").setAttribute("aria-expanded", String(abrir));
+    if (abrir) {
+      requestAnimationFrame(() => ajustarMenuNaViewport(menu, $("studio-modelo-btn"), { preferirCima: false }));
+    } else {
+      limparPosicaoMenu(menu);
+    }
   });
 
   $("studio-modelo-menu").addEventListener("click", (evento) => {
@@ -4872,11 +5138,13 @@ function ligarEventos() {
     const botao = evento.target.closest("button");
     if (!botao) return;
     if (botao.dataset.estudioAtalho) {
-      estado.estudioTool = botao.dataset.estudioAtalho;
-      mudarView("estudio");
+      ativarModoEstudioNoChat(botao.dataset.estudioAtalho);
       return;
     }
-    if (botao.dataset.view) mudarView(botao.dataset.view);
+    if (botao.dataset.view) {
+      if (botao.dataset.view === "chat") desativarModoEstudioNoChat();
+      mudarView(botao.dataset.view);
+    }
   });
 
   // Biblioteca
@@ -4942,13 +5210,26 @@ function ligarEventos() {
     aplicarSidebarMinimizada(!$("sidebar").classList.contains("minimizada"))
   );
 
+  window.addEventListener("resize", () => {
+    const menu = $("menu-modelos");
+    if (menu && !menu.hidden) ajustarMenuNaViewport(menu, $("btn-modelo"), { preferirCima: true });
+    const menuStudio = $("studio-modelo-menu");
+    if (menuStudio && !menuStudio.hidden) {
+      ajustarMenuNaViewport(menuStudio, $("studio-modelo-btn"), { preferirCima: false });
+    }
+  });
+
   document.addEventListener("keydown", (evento) => {
     if (evento.key === "Escape") {
-      $("menu-modelos").hidden = true;
+      const menu = $("menu-modelos");
+      menu.hidden = true;
+      limparPosicaoMenu(menu);
       $("menu-anexos").hidden = true;
       $("studio-tools-menu").hidden = true;
       $("studio-attach-menu").hidden = true;
-      $("studio-modelo-menu").hidden = true;
+      const menuStudio = $("studio-modelo-menu");
+      menuStudio.hidden = true;
+      limparPosicaoMenu(menuStudio);
       $("studio-modelo-btn")?.setAttribute("aria-expanded", "false");
       $("studio-modo")?.setAttribute("aria-expanded", "false");
       $("studio-anexar")?.setAttribute("aria-expanded", "false");
@@ -4967,3 +5248,145 @@ function ligarEventos() {
 
 ligarEventos();
 iniciarFluxoAuth();
+
+/* ========================= Atalhos de teclado e Autocomplete (/) ========================= */
+(() => {
+  const COMANDOS_AC = [
+    { cmd: "/imagens", desc: "Gerar imagem grátis", acao: () => ativarModoEstudioNoChat("imagens") },
+    { cmd: "/codigo", desc: "Explicar ou gerar código", acao: () => ativarModoEstudioNoChat("codigo") },
+    { cmd: "/tradutor", desc: "Traduzir texto", acao: () => ativarModoEstudioNoChat("tradutor") },
+    { cmd: "/reescritor", desc: "Mudar o tom do texto", acao: () => ativarModoEstudioNoChat("reescritor") },
+    { cmd: "/resumidor", desc: "Resumir texto", acao: () => ativarModoEstudioNoChat("resumidor") },
+    { cmd: "/email", desc: "Escrever e-mail", acao: () => ativarModoEstudioNoChat("email") },
+    { cmd: "/flashcards", desc: "Gerar cartões de estudo", acao: () => ativarModoEstudioNoChat("flashcards") },
+    { cmd: "/quiz", desc: "Criar perguntas", acao: () => ativarModoEstudioNoChat("quiz") },
+    { cmd: "/gramatica", desc: "Corrigir texto", acao: () => ativarModoEstudioNoChat("gramatica") },
+    { cmd: "/shopping", desc: "Pesquisar produtos e preços", acao: () => ativarModoEstudioNoChat("shopping") },
+    { cmd: "/web", desc: "Alternar pesquisa na web", acao: () => $("btn-web-search")?.click() },
+    { cmd: "/voz", desc: "Abrir Gemini Live por voz", acao: () => abrirVoz() },
+    { cmd: "/nova", desc: "Iniciar nova conversa", acao: () => $("btn-nova-conversa")?.click() }
+  ];
+
+  const ATALHOS_ALT = [
+    "shopping", "imagens", "codigo", "tradutor", "reescritor",
+    "resumidor", "email", "flashcards", "quiz", "gramatica"
+  ];
+
+  let acIndice = 0;
+  let acFiltrados = [];
+
+  function obterCaixaAc() {
+    const input = $("input-prompt");
+    if (!input || !input.parentElement) return null;
+    let caixa = $("chat-autocomplete");
+    if (!caixa) {
+      input.parentElement.style.position = "relative";
+      caixa = document.createElement("div");
+      caixa.id = "chat-autocomplete";
+      caixa.className = "chat-autocomplete";
+      caixa.hidden = true;
+      input.parentElement.appendChild(caixa);
+    }
+    return caixa;
+  }
+
+  function fecharAc() {
+    const caixa = $("chat-autocomplete");
+    if (caixa) caixa.hidden = true;
+    acFiltrados = [];
+  }
+
+  function aplicarAc(item) {
+    const input = $("input-prompt");
+    if (input) input.value = "";
+    fecharAc();
+    item?.acao?.();
+  }
+
+  function renderAc(termo) {
+    const caixa = obterCaixaAc();
+    if (!caixa) return;
+    const q = termo.toLowerCase();
+    acFiltrados = COMANDOS_AC.filter((c) => c.cmd.startsWith(q) || c.desc.toLowerCase().includes(q.slice(1)));
+    if (!acFiltrados.length) {
+      fecharAc();
+      return;
+    }
+    acIndice = Math.min(acIndice, acFiltrados.length - 1);
+    caixa.innerHTML = acFiltrados
+      .map(
+        (c, i) => `<button type="button" class="chat-ac-item ${i === acIndice ? "ativo" : ""}" data-ac-i="${i}">
+          <span class="chat-ac-cmd">${c.cmd}</span>
+          <span class="chat-ac-desc">${c.desc}</span>
+        </button>`
+      )
+      .join("");
+    caixa.hidden = false;
+    caixa.querySelectorAll(".chat-ac-item").forEach((btn) => {
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        aplicarAc(acFiltrados[Number(btn.dataset.acI)]);
+      });
+    });
+  }
+
+  const input = $("input-prompt");
+  input?.addEventListener("input", () => {
+    const val = input.value;
+    if (val.startsWith("/") && !val.includes(" ") && !val.includes("\n")) {
+      acIndice = 0;
+      renderAc(val);
+    } else {
+      fecharAc();
+    }
+  });
+
+  input?.addEventListener("keydown", (e) => {
+    const caixa = $("chat-autocomplete");
+    if (!caixa || caixa.hidden || !acFiltrados.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      acIndice = (acIndice + 1) % acFiltrados.length;
+      renderAc(input.value);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      acIndice = (acIndice - 1 + acFiltrados.length) % acFiltrados.length;
+      renderAc(input.value);
+    } else if (e.key === "Tab" || e.key === "Enter") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      aplicarAc(acFiltrados[acIndice]);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      fecharAc();
+    }
+  }, true);
+
+  document.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      mudarView("chat");
+      $("input-prompt")?.focus();
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      $("btn-nova-conversa")?.click();
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      abrirVoz();
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === "w") {
+      e.preventDefault();
+      $("btn-web-search")?.click();
+    } else if (mod && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      $("btn-retrair-sidebar")?.click();
+    } else if (e.altKey && /^[0-9]$/.test(e.key)) {
+      e.preventDefault();
+      const chave = ATALHOS_ALT[Number(e.key)];
+      if (chave) ativarModoEstudioNoChat(chave);
+    } else if (e.key === "Escape") {
+      fecharAc();
+      if (estado.estudioChatModo) desativarModoEstudioNoChat();
+    }
+  });
+})();

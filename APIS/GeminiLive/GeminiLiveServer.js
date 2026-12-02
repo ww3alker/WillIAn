@@ -19,7 +19,7 @@ class ErroGeminiLive extends Error {
   }
 }
 
-const MODOS_VOZ = new Set(["violao"]);
+const MODOS_VOZ = new Set(["violao", "entrevista"]);
 
 function limparTextoCurto(valor, limite) {
   return String(valor || "")
@@ -49,6 +49,25 @@ Tarefa principal: identificar pelo som qual acorde a pessoa está tocando. Ao ou
 Acordes de referência da aula: ${referencia}.
 ${musica}
 Regras: fale português do Brasil, devagar e em frases curtas; se o som estiver fraco ou ambíguo, peça para tocar mais perto do microfone em vez de adivinhar; se a pessoa falar, responda e ensine postura, palhetada e troca de acordes; nunca afirme uma identificação com certeza absoluta.`;
+}
+
+function montarInstrucaoEntrevista(contexto = {}) {
+  const cargo = limparTextoCurto(contexto.cargo, 80) || "Desenvolvedor(a) de Software";
+  const nivel = limparTextoCurto(contexto.nivel, 30) || "Pleno";
+  const estilo = limparTextoCurto(contexto.estilo, 30) || "Mista (técnica e comportamental)";
+  const empresa = limparTextoCurto(contexto.empresa, 80);
+  const contextoEmpresa = empresa ? ` na empresa/contexto "${empresa}"` : "";
+
+  return `Você é um(a) entrevistador(a) sênior conduzindo uma simulação realista de entrevista de emprego em tempo real por voz.
+Vaga simulada: ${cargo} (nível ${nivel})${contextoEmpresa}.
+Estilo da entrevista: ${estilo}.
+
+Regras da simulação:
+1. Fale em português do Brasil com naturalidade, tom profissional e acolhedor, usando frases curtas e objetivas.
+2. Comece cumprimentando a pessoa candidata, confirmando brevemente a vaga e fazendo a primeira pergunta.
+3. Faça APENAS UMA pergunta por vez e aguarde a resposta.
+4. Ouça com atenção e faça perguntas de aprofundamento (follow-up) baseadas no que a pessoa respondeu, como em uma entrevista real.
+5. Se a pessoa pedir feedback, disser "encerrar entrevista" ou após cerca de 5 a 6 perguntas, faça uma avaliação construtiva e direta: destaque 2 pontos fortes, 2 pontos de melhoria e dê uma dica prática final.`;
 }
 
 export function obterConfiguracaoGeminiLive(env = {}, opcoes = {}) {
@@ -96,9 +115,13 @@ export function obterConfiguracaoGeminiLive(env = {}, opcoes = {}) {
     }
   };
 
-  if (MODOS_VOZ.has(opcoes.modo)) {
+  if (opcoes.modo === "violao") {
     setup.systemInstruction = {
       parts: [{ text: montarInstrucaoViolao(opcoes.contexto) }]
+    };
+  } else if (opcoes.modo === "entrevista") {
+    setup.systemInstruction = {
+      parts: [{ text: montarInstrucaoEntrevista(opcoes.contexto) }]
     };
   }
 

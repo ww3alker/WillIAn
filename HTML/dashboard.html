@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/CSS/dashboard.css" />
+  <link rel="stylesheet" href="/CSS/dashboard-mobile.css" media="(max-width: 768px)" />
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
@@ -86,10 +87,94 @@
           <svg class="ico"><use href="#i-pasta" /></svg>
           <span>Biblioteca</span>
         </button>
-        <button type="button" class="nav-item" data-estudio-atalho="imagens" title="Imagens" aria-label="Imagens">
-          <svg class="ico"><use href="#i-canvas" /></svg>
-          <span>Imagens</span>
-        </button>
+
+        <details class="sidebar-dropdown">
+          <summary class="nav-item sidebar-dropdown-btn" title="Modos" aria-label="Modos">
+            <svg class="ico"><use href="#i-chat" /></svg>
+            <span>Modos</span>
+            <svg class="ico chevron"><use href="#i-chevron" /></svg>
+          </summary>
+          <div class="sidebar-dropdown-list">
+            <button type="button" class="nav-item" data-view="chat" title="Chat">
+              <svg class="ico"><use href="#i-chat" /></svg>
+              <span>Chat</span>
+            </button>
+            <button type="button" class="nav-item" data-view="sports" title="VarzIA">
+              <svg class="ico"><use href="#i-trofeu" /></svg>
+              <span>VarzIA</span>
+            </button>
+            <button type="button" class="nav-item" data-view="agro" title="Agro">
+              <svg class="ico"><use href="#i-folha" /></svg>
+              <span>Agro</span>
+            </button>
+            <button type="button" class="nav-item" data-view="estudos" title="Estudos">
+              <svg class="ico"><use href="#i-livro" /></svg>
+              <span>Estudos</span>
+            </button>
+            <button type="button" class="nav-item" data-view="notas" title="Notas">
+              <svg class="ico"><use href="#i-canvas" /></svg>
+              <span>Notas</span>
+            </button>
+            <button type="button" class="nav-item" data-view="pomodoro" title="Pomodoro">
+              <svg class="ico"><use href="#i-onda" /></svg>
+              <span>Pomodoro</span>
+            </button>
+            <button type="button" class="nav-item" data-view="financas" title="Finanças">
+              <svg class="ico"><use href="#i-porcento" /></svg>
+              <span>Finanças</span>
+            </button>
+          </div>
+        </details>
+
+        <details class="sidebar-dropdown">
+          <summary class="nav-item sidebar-dropdown-btn" title="Estúdio IA" aria-label="Estúdio IA">
+            <svg class="ico"><use href="#i-spark" /></svg>
+            <span>Estúdio IA</span>
+            <svg class="ico chevron"><use href="#i-chevron" /></svg>
+          </summary>
+          <div class="sidebar-dropdown-list">
+            <button type="button" class="nav-item" data-estudio-atalho="imagens" title="Imagens">
+              <svg class="ico"><use href="#i-canvas" /></svg>
+              <span>Imagens</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="codigo" title="Código">
+              <svg class="ico"><use href="#i-codigo" /></svg>
+              <span>Código</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="tradutor" title="Tradutor">
+              <svg class="ico"><use href="#i-externo" /></svg>
+              <span>Tradutor</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="reescritor" title="Reescritor">
+              <svg class="ico"><use href="#i-nova" /></svg>
+              <span>Reescritor</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="resumidor" title="Resumidor">
+              <svg class="ico"><use href="#i-livro" /></svg>
+              <span>Resumidor</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="email" title="E-mail">
+              <svg class="ico"><use href="#i-chat" /></svg>
+              <span>E-mail</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="flashcards" title="Flashcards">
+              <svg class="ico"><use href="#i-spark" /></svg>
+              <span>Flashcards</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="quiz" title="Quiz">
+              <svg class="ico"><use href="#i-livro" /></svg>
+              <span>Quiz</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="gramatica" title="Gramática">
+              <svg class="ico"><use href="#i-nova" /></svg>
+              <span>Gramática</span>
+            </button>
+            <button type="button" class="nav-item" data-estudio-atalho="shopping" title="E-commerce / Shopping">
+              <svg class="ico"><use href="#i-busca" /></svg>
+              <span>Shopping</span>
+            </button>
+          </div>
+        </details>
       </nav>
 
       <div class="history">
@@ -641,82 +726,14 @@
                     <svg class="ico"><use href="#i-canvas" /></svg>
                     <span>Canvas<small>Escrever e visualizar em markdown</small></span>
                   </button>
-                  <div class="attach-sep" role="separator"></div>
-                  <p class="attach-title">Modos</p>
-                  <div class="attach-modos" id="attach-modos" role="group" aria-label="Modos">
-                    <button type="button" class="mode-item active" data-view="chat" role="menuitem">
-                      <svg class="ico"><use href="#i-chat" /></svg>
-                      <span>Chat<small>Conversa livre</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-view="sports" role="menuitem">
-                      <svg class="ico"><use href="#i-trofeu" /></svg>
-                      <span>VarzIA<small>Jogos, tabelas e análise ESPN</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-view="agro" role="menuitem">
-                      <svg class="ico"><use href="#i-folha" /></svg>
-                      <span>Agro<small>Clima, solo e campo</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-view="estudos" role="menuitem">
-                      <svg class="ico"><use href="#i-livro" /></svg>
-                      <span>Estudos<small>Revisão e aprendizado</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-view="notas" role="menuitem">
-                      <svg class="ico"><use href="#i-canvas" /></svg>
-                      <span>Notas<small>Escrever em markdown</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-view="pomodoro" role="menuitem">
-                      <svg class="ico"><use href="#i-onda" /></svg>
-                      <span>Pomodoro<small>Timer de foco e pausa</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-view="financas" role="menuitem">
-                      <svg class="ico"><use href="#i-porcento" /></svg>
-                      <span>Finanças<small>Cálculos e taxas</small></span>
-                    </button>
-                  </div>
-                  <div class="attach-sep" role="separator"></div>
-                  <p class="attach-title">Estúdio IA</p>
-                  <div class="attach-modos" id="attach-ferramentas" role="group" aria-label="Ferramentas de IA">
-                    <button type="button" class="mode-item" data-estudio="imagens" role="menuitem">
-                      <svg class="ico"><use href="#i-canvas" /></svg>
-                      <span>Imagens<small>Gerar imagem grátis</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-estudio="codigo" role="menuitem">
-                      <svg class="ico"><use href="#i-codigo" /></svg>
-                      <span>Código<small>Explicar ou gerar código</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-estudio="tradutor" role="menuitem">
-                      <svg class="ico"><use href="#i-externo" /></svg>
-                      <span>Tradutor<small>Traduzir texto</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-estudio="reescritor" role="menuitem">
-                      <svg class="ico"><use href="#i-nova" /></svg>
-                      <span>Reescritor<small>Mudar o tom</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-estudio="resumidor" role="menuitem">
-                      <svg class="ico"><use href="#i-livro" /></svg>
-                      <span>Resumidor<small>Resumir texto</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-estudio="email" role="menuitem">
-                      <svg class="ico"><use href="#i-chat" /></svg>
-                      <span>E-mail<small>Escrever e-mail</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-estudio="flashcards" role="menuitem">
-                      <svg class="ico"><use href="#i-spark" /></svg>
-                      <span>Flashcards<small>Gerar cartões</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-estudio="quiz" role="menuitem">
-                      <svg class="ico"><use href="#i-livro" /></svg>
-                      <span>Quiz<small>Criar perguntas</small></span>
-                    </button>
-                    <button type="button" class="mode-item" data-estudio="gramatica" role="menuitem">
-                      <svg class="ico"><use href="#i-nova" /></svg>
-                      <span>Gramática<small>Corrigir texto</small></span>
-                    </button>
-                  </div>
                 </div>
               </div>
               <input type="file" id="input-arquivo" multiple hidden
                 accept="image/*,.txt,.md,.js,.mjs,.ts,.tsx,.jsx,.json,.css,.html,.csv,.py,.java,.c,.cpp,.cs,.go,.rs,.php,.rb,.sql,.yml,.yaml,.xml,.sh" />
+              <button type="button" class="chip-btn" id="btn-web-search" title="Pesquisa na Web (Google Deep Research)" aria-pressed="false">
+                <svg class="ico"><use href="#i-busca" /></svg>
+                Web
+              </button>
               <button type="button" class="chip-btn" id="btn-voz-rapida">
                 <svg class="ico"><use href="#i-mic" /></svg>
                 Voz
@@ -750,6 +767,10 @@
   <div class="voice-overlay" id="voice-overlay" hidden>
     <header class="voice-top">
       <span class="brand small"><img src="/ASSETS/WILLIAN-logo.png" alt="" /><span id="voz-titulo">WillIAn Voz</span></span>
+      <div class="voice-modes" id="voz-modos" role="tablist" aria-label="Modo de voz">
+        <button type="button" class="voice-mode-btn active" data-voz-modo="livre" role="tab" aria-selected="true">Assistente</button>
+        <button type="button" class="voice-mode-btn" data-voz-modo="entrevista" role="tab" aria-selected="false">Entrevista IA</button>
+      </div>
       <div class="voice-meta">
         <span class="voice-badge" id="voz-modelo">Gemini Live</span>
         <span class="voice-timer" id="voz-timer">00:00</span>
@@ -758,6 +779,21 @@
         <svg class="ico"><use href="#i-x" /></svg>
       </button>
     </header>
+    <form class="voice-interview-setup" id="form-voz-entrevista" hidden autocomplete="off">
+      <input type="text" id="entrevista-cargo" placeholder="Cargo (ex: Dev Full Stack)" required />
+      <select id="entrevista-nivel" aria-label="Nível">
+        <option value="Júnior">Júnior</option>
+        <option value="Pleno" selected>Pleno</option>
+        <option value="Sênior">Sênior</option>
+      </select>
+      <select id="entrevista-estilo" aria-label="Estilo">
+        <option value="Mista (técnica e comportamental)" selected>Mista</option>
+        <option value="Comportamental">Comportamental</option>
+        <option value="Técnica">Técnica</option>
+      </select>
+      <input type="text" id="entrevista-empresa" placeholder="Empresa (opcional)" />
+      <button type="submit" class="voice-interview-start" id="btn-iniciar-entrevista">Iniciar</button>
+    </form>
     <div class="voice-stage">
       <div class="orb big" id="orb-voz" aria-hidden="true">
         <span></span><span></span><span></span><span></span><span></span>
