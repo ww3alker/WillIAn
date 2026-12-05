@@ -2,48 +2,76 @@
   <img src="ASSETS/logos/willian-tile.png" width="150" alt="WillIAn — W3Labs" />
 </p>
 
-<h1 align="center">WillIAn — Manual do Usuário</h1>
+<h1 align="center">WillIAn · Assistente inteligente</h1>
 
 <p align="center">
-  <strong>W3Labs</strong> · Painel de IA com chat, voz em tempo real, esportes, agro, estudos e aula de música
+  <strong>W3Labs</strong> · Chat, criação, produtividade e ferramentas especializadas em um só painel
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/vers%C3%A3o-2.0.0-7C3AED?style=flat-square" alt="Versão 2.0.0" />
   <img src="https://img.shields.io/badge/Node.js-20%2B-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 20+" />
-  <img src="https://img.shields.io/badge/sem_depend%C3%AAncias-Node_puro-171717?style=flat-square" alt="Sem dependências" />
+  <img src="https://img.shields.io/badge/runtime-sem_depend%C3%AAncias-171717?style=flat-square" alt="Runtime sem dependências externas" />
 </p>
 
-**W3Labs WillIAn** é um painel de inteligência artificial com chat, voz em tempo real, placares esportivos, clima para o agronegócio, apoio aos estudos e aulas de violão — tudo em uma única interface.
+**W3Labs WillIAn** reúne chat com IA, criação de conteúdo, pesquisa na web, voz em tempo real, esportes, ferramentas para o agronegócio, estudos e aulas de violão.
 
-Este manual explica como instalar, configurar e usar cada recurso.
+<p align="center">
+  <a href="#comece-por-aqui">🚀 Começar</a> ·
+  <a href="#1-o-que-o-willian-faz">✨ Recursos</a> ·
+  <a href="#4-configuração-do-env">⚙️ Configuração</a> ·
+  <a href="#16-solução-de-problemas">🛠️ Ajuda</a>
+</p>
+
+> [!NOTE]
+> Este guia explica como instalar, configurar e usar os recursos do WillIAn. O servidor usa Node.js e não precisa instalar dependências externas para funcionar.
 
 ---
 
-## Sumário
+## 📚 Navegação
 
+<details>
+  <summary>Expandir o sumário</summary>
+
+- [Comece por aqui](#comece-por-aqui)
 - [Tecnologias e serviços](#tecnologias-e-serviços)
+- [1. O que o WillIAn faz](#1-o-que-o-willian-faz)
+- [2. Requisitos](#2-requisitos)
+- [3. Instalação](#3-instalação)
+- [4. Configuração do `.env`](#4-configuração-do-env)
+- [5. Como iniciar o servidor](#5-como-iniciar-o-servidor)
+- [6. Primeiro acesso](#6-primeiro-acesso-tela-de-login)
+- [7. Conhecendo o painel](#7-conhecendo-o-painel)
+- [8. Chat com IA](#8-chat-com-ia)
+- [9. VarzIA — esportes ao vivo](#9-varzia--esportes-ao-vivo)
+- [10. Agro Inteligente](#10-agro-inteligente)
+- [11. Estudos](#11-estudos)
+- [12. Voz ao vivo](#12-voz-ao-vivo)
+- [13. Configurações](#13-configurações)
+- [14. Histórico, dados e privacidade](#14-histórico-dados-e-privacidade)
+- [15. Atalhos e dicas](#15-atalhos-e-dicas)
+- [16. Solução de problemas](#16-solução-de-problemas)
+- [17. Publicar na Vercel](#17-publicar-na-vercel)
+- [18. Estrutura do projeto](#18-estrutura-do-projeto)
 
-1. [O que o WillIAn faz](#1-o-que-o-willian-faz)
-2. [Requisitos](#2-requisitos)
-3. [Instalação](#3-instalação)
-4. [Configuração do `.env`](#4-configuração-do-env)
-5. [Como iniciar o servidor](#5-como-iniciar-o-servidor)
-6. [Primeiro acesso (tela de login)](#6-primeiro-acesso-tela-de-login)
-7. [Conhecendo o painel](#7-conhecendo-o-painel)
-8. [Chat com IA](#8-chat-com-ia)
-9. [VarzIA — esportes ao vivo](#9-varzia--esportes-ao-vivo)
-10. [Agro Inteligente](#10-agro-inteligente)
-11. [Estudos](#11-estudos)
-12. [Voz ao vivo](#12-voz-ao-vivo)
-13. [Configurações](#13-configurações)
-14. [Histórico, dados e privacidade](#14-histórico-dados-e-privacidade)
-15. [Atalhos e dicas](#15-atalhos-e-dicas)
-16. [Solução de problemas](#16-solução-de-problemas)
-17. [Publicar na Vercel](#17-publicar-na-vercel)
-18. [Estrutura do projeto](#18-estrutura-do-projeto)
+</details>
 
 ---
+
+## Comece por aqui
+
+1. Instale o **Node.js 20+**.
+2. Crie um arquivo `.env` na raiz e adicione as configurações descritas em [Configuração do `.env`](#4-configuração-do-env).
+3. Inicie o servidor:
+
+   ```bash
+   npm start
+   ```
+
+4. Abra [`http://localhost:4145`](http://localhost:4145).
+
+> [!TIP]
+> O painel pode abrir em modo local sem Firebase. Para usar o chat e a voz, configure as respectivas chaves de API.
 
 ## Tecnologias e serviços
 
@@ -68,7 +96,7 @@ O WillIAn combina um front-end leve, um servidor **Node.js sem dependências** e
 | **Agro** | Clima e chuva por cidade (Open-Meteo) + calculadoras do campo (pulverização, plantio, diesel, estoque e mais) |
 | **Estudos** | Mais de 70 matérias com planos de estudo, resumos e exercícios gerados pela IA |
 | **Aula de música** | Aula de violão para iniciante com cifra, letra, diagramas de acordes e ritmo em flechas — e um professor de violão por voz que escuta o instrumento |
-| **Estúdio IA** | Criação de imagens, código, traduções, resumos, flashcards e outros textos com IA |
+| **Estúdio IA** | Imagens, código, tradução, reescrita, resumo, e-mail, flashcards, quiz, revisão gramatical e comparação de produtos |
 | **Notas, Pomodoro e Finanças** | Bloco de notas, timer de foco e calculadoras financeiras |
 | **Voz ao vivo** | Conversa por voz em tempo real com o Gemini Live, direto no navegador |
 | **Anexos** | Arquivos, imagens, trechos de código e um Canvas para escrever em markdown |
@@ -97,21 +125,13 @@ O WillIAn roda em um servidor Node.js próprio. As chaves de IA ficam protegidas
    cd WillIAn
    ```
 
-2. O projeto não usa dependências externas de runtime. Se quiser conferir, rode:
-
-   ```bash
-   npm install
-   ```
-
-3. Crie o arquivo de configuração a partir do modelo:
-
-   ```bash
-   cp .env.example .env
-   ```
-
-4. Abra o `.env` e preencha as chaves (veja a seção seguinte).
+2. Crie um arquivo chamado `.env` na raiz do projeto.
+3. Preencha as variáveis necessárias descritas na [seção de configuração](#4-configuração-do-env).
+4. Inicie o servidor com `npm start`.
 
 > **Importante:** o arquivo `.env` contém segredos e já está bloqueado pelo `.gitignore`. Nunca o envie para o GitHub. O servidor também bloqueia qualquer acesso a ele pela web.
+
+Não é necessário executar `npm install`: o projeto não possui dependências externas de runtime.
 
 ---
 
@@ -133,6 +153,23 @@ O WillIAn roda em um servidor Node.js próprio. As chaves de IA ficam protegidas
 | `GEMINI_LIVE_VOICE` | Opcional | Voz do assistente (padrão: `Aoede`) |
 | `GEMINI_CHAT_MODEL` | Opcional | Modelo de chat do Gemini no servidor |
 | `PORT` | Opcional | Porta do servidor (padrão: `4145`) |
+
+Exemplo mínimo para o arquivo `.env` (substitua os valores pelos dados dos seus serviços):
+
+```dotenv
+VITE_FIREBASE_API_KEY=
+VITE_FIREBASE_AUTH_DOMAIN=
+VITE_FIREBASE_PROJECT_ID=
+VITE_FIREBASE_STORAGE_BUCKET=
+VITE_FIREBASE_MESSAGING_SENDER_ID=
+VITE_FIREBASE_APP_ID=
+VITE_UNOROUTER_BASE_URL=https://api.unorouter.com/v1
+VITE_UNOROUTER_API_KEY=
+GEMINI_API_KEY=
+PORT=4145
+```
+
+As variáveis do Firebase e `VITE_UNOROUTER_BASE_URL` são configurações públicas necessárias ao front-end; mantenha as chaves privadas, como `VITE_UNOROUTER_API_KEY` e `GEMINI_API_KEY`, apenas no servidor.
 
 Sem Firebase, o WillIAn continua funcionando pelo **modo local** (sem conta). Sem a chave da UnoRouter, o chat não gera respostas.
 
@@ -209,9 +246,9 @@ A tela é dividida em três áreas:
 
 No topo direito ficam o **status das integrações** e o **botão de tema**.
 
-### Menu de módulos
+### Carrossel de modos e ferramentas
 
-Os módulos ficam no botão **+** do composer, na seção **Modos**:
+Na tela inicial, os modos e as ferramentas do Estúdio IA aparecem juntos em um único carrossel horizontal. Selecione um card para abrir o módulo ou a ferramenta correspondente:
 
 | Item | Abre |
 | --- | --- |
@@ -219,14 +256,14 @@ Os módulos ficam no botão **+** do composer, na seção **Modos**:
 | **VarzIA** | Painel de esportes da ESPN |
 | **Agro** | Clima e ferramentas do campo |
 | **Estudos** | Grade de matérias (inclui a **Aula de música**) |
-| **Estúdio IA** | Criar imagens, código, tradutor, reescritor, resumidor, e-mail, flashcards, quiz e gramática |
+| **Estúdio IA** | Abre a área de criação; os cards individuais do carrossel selecionam a ferramenta |
 | **Notas** | Bloco de notas salvo no navegador |
 | **Pomodoro** | Timer de foco e pausa |
 | **Finanças** | Juros compostos e parcelas |
 
-A **Aula de música** é aberta pelo chip **Música** dentro de **Estudos → Idiomas e Cultura**.
+A **Aula de música** é aberta pelo chip **Música** dentro de **Estudos → Idiomas e Cultura**. O carrossel também reúne as ferramentas do Estúdio IA, como imagens, código, tradução, reescrita, resumo, e-mail, flashcards, quiz, gramática e shopping.
 
-No celular, use o botão de menu (☰) para abrir e fechar a barra lateral.
+No celular, o carrossel continua em uma única linha horizontal; use o botão de menu (☰) para abrir e fechar a barra lateral.
 
 ---
 
@@ -258,6 +295,10 @@ Clique no seletor de modelo (canto direito do composer):
 
 O modelo padrão pode ser definido em **Configurações → Modelo padrão**.
 
+### Pesquisa profunda na web
+
+Ative o botão **Pesquisa profunda na Web** no composer antes de enviar a pergunta. Durante a busca, o painel mostra mensagens de andamento; quando disponíveis, as fontes consultadas aparecem junto à resposta para você abrir e conferir.
+
 ### Anexos
 
 Clique no botão **+** ao lado do campo de mensagem:
@@ -265,7 +306,7 @@ Clique no botão **+** ao lado do campo de mensagem:
 | Opção | Uso |
 | --- | --- |
 | **Arquivo ou imagem** | Envie imagens, textos, planilhas CSV ou arquivos de código |
-| **Adicionar código** | Cole um trecho com a linguagem indicada (ex.: `javascript`, `python`) |
+| **Criar código** | Abre a ferramenta de código do Estúdio IA; descreva o que precisa ou anexe arquivos para análise |
 | **Canvas** | Abra um editor markdown com pré-visualização ao vivo |
 
 No Canvas você pode **Copiar** o conteúdo ou usar **Usar no chat** para enviá-lo como mensagem.
@@ -276,6 +317,16 @@ No Canvas você pode **Copiar** o conteúdo ou usar **Usar no chat** para enviá
 - Gráficos quando a resposta pede dados visuais.
 - Botão **Copiar** em cada resposta.
 - Sugestões prontas na tela inicial (clima, VarzIA, escrita, explicações).
+
+### Ferramentas do Estúdio IA
+
+Selecione uma ferramenta no carrossel da tela inicial. Cada uma tem exemplos, opções próprias e um campo de entrada adequado à tarefa. O botão de anexos do Estúdio também permite enviar arquivos, abrir a ferramenta **Criar código** ou usar o **Canvas**.
+
+- **Imagens:** descreva a imagem e escolha proporção e estilo.
+- **Código:** descreva o que quer criar, explicar, corrigir ou revisar; também pode anexar arquivos de referência.
+- **Tradutor, Reescritor, Resumidor, E-mail e Gramática:** informe o texto ou contexto e ajuste idioma, tom, formato ou estilo.
+- **Flashcards e Quiz:** escolha quantidade e nível/dificuldade; responda aos cartões ou às perguntas para acompanhar o resultado.
+- **Shopping:** descreva o produto, escolha lojas e foco da comparação. A ferramenta consulta a web e mostra fontes disponíveis.
 
 ### Histórico de conversas
 
@@ -349,7 +400,7 @@ Os dados que você cadastra (máquinas, talhões, estoque e chuva) ficam salvos 
 
 ## 11. Estudos
 
-1. Abra **Estudos** pelo menu de modos (botão **+** do composer).
+1. Selecione **Estudos** no carrossel da tela inicial.
 2. Navegue pela grade com mais de 70 matérias reais.
 3. Clique em uma matéria para pedir à IA:
    - um **plano de estudo**,
@@ -444,7 +495,7 @@ Para apagar o histórico local, use **Configurações → Limpar conversas locai
 | Copiar resposta | Botão **Copiar** na mensagem |
 | Alternar tema | Ícone de lua/sol no topo |
 | Nova conversa | Botão **Nova conversa** na barra lateral |
-| Abrir modos | Botão **+** do composer → **Modos** |
+| Abrir um módulo ou ferramenta | Selecione o card correspondente no carrossel da tela inicial |
 
 Dicas:
 
@@ -536,11 +587,11 @@ WillIAn/
 │   ├── Unorouter/            # Modelos de chat gratuitos
 │   ├── GeminiLive/           # Token e chat do Gemini no servidor
 │   ├── ESPN/                 # Dados esportivos
-│   └── OpenMeteo/            # Clima e chuva
+│   ├── OpenMeteo/            # Clima e chuva
+│   └── WebSearch/            # Pesquisa profunda e fontes da web
 ├── ASSETS/
 │   ├── WILLIAN.png           # Logotipo oficial
 │   └── logos/                # Logos das tecnologias
-├── .env.example              # Modelo de configuração
 ├── README.md                 # Este manual
 └── package.json
 ```

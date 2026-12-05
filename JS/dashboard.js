@@ -9,20 +9,20 @@ import {
   buscarPlacarLiga,
   coletarContextoEsportivoParaIA,
   formatarDataHoraBrasil
-} from "/APIS/ESPN/espnapi.js";
-import { buscarPluviometriaOpenMeteo } from "/APIS/OpenMeteo/openmeteo.js";
-import { iniciarVozAoVivo, vozDisponivelNoNavegador } from "/JS/gemini-live.js";
+} from "../APIS/ESPN/espnapi.js";
+import { buscarPluviometriaOpenMeteo } from "../APIS/OpenMeteo/openmeteo.js";
+import { iniciarVozAoVivo, vozDisponivelNoNavegador } from "../JS/gemini-live.js";
 
 let firebase = null;
 try {
-  firebase = await import("/APIS/Firebase/FirebaseClient.js");
+  firebase = await import("../APIS/Firebase/FirebaseClient.js");
 } catch (erro) {
   console.warn("[WillIAn] Firebase indisponível:", erro?.message || erro);
 }
 
 let unoRouter = null;
 try {
-  unoRouter = await import("/APIS/Unorouter/UnoRouter.js");
+  unoRouter = await import("../APIS/Unorouter/UnoRouter.js");
 } catch (erro) {
   console.warn("[WillIAn] UnoRouter indisponível, usando rota direta:", erro?.message || erro);
 }
@@ -695,6 +695,35 @@ function extensaoTexto(nome) {
   );
 }
 
+function linguagemPorArquivo(nome) {
+  const extensao = String(nome || "").match(/\.([^.]+)$/)?.[1]?.toLowerCase();
+  const linguagens = {
+    js: "javascript",
+    mjs: "javascript",
+    cjs: "javascript",
+    ts: "typescript",
+    tsx: "tsx",
+    jsx: "jsx",
+    json: "json",
+    css: "css",
+    scss: "scss",
+    html: "html",
+    htm: "html",
+    py: "python",
+    java: "java",
+    c: "c",
+    cpp: "cpp",
+    h: "c",
+    cs: "csharp",
+    go: "go",
+    rs: "rust",
+    php: "php",
+    rb: "ruby",
+    sql: "sql"
+  };
+  return linguagens[extensao] || "";
+}
+
 function lerArquivoComoAnexo(arquivo) {
   return new Promise((resolve, reject) => {
     const ehImagem = /^image\//i.test(arquivo.type || "");
@@ -718,12 +747,14 @@ function lerArquivoComoAnexo(arquivo) {
         reject(new Error(`${arquivo.name}: arquivo de texto acima de 1 MB.`));
         return;
       }
+      const linguagem = linguagemPorArquivo(arquivo.name);
       leitor.onload = () =>
         resolve({
           nome: arquivo.name,
-          tipo: "texto",
+          tipo: linguagem ? "codigo" : "texto",
           mime: arquivo.type || "text/plain",
           conteudo: String(leitor.result).slice(0, 30000),
+          lang: linguagem,
           tamanho: arquivo.size
         });
     } else {
@@ -763,12 +794,11 @@ function adicionarAnexo(anexo) {
   estado.anexos.push({ id: estado.anexosSeq, ...anexo });
   renderAnexos();
   atualizarBotaoEnviar();
+  atualizarStudioEnviar();
 }
 
 function renderAnexos() {
-  const caixa = $("anexos");
-  caixa.hidden = estado.anexos.length === 0;
-  caixa.innerHTML = estado.anexos
+  const conteudo = estado.anexos
     .map(
       (anexo) => `<span class="anexo-chip" data-anexo="${anexo.id}" title="${escaparHtml(anexo.nome)}">
         ${anexo.tipo === "imagem" && anexo.dataUrl ? `<img src="${escaparHtml(anexo.dataUrl)}" alt="" />` : ""}
@@ -778,16 +808,23 @@ function renderAnexos() {
       </span>`
     )
     .join("");
+  for (const id of ["anexos", "studio-anexos"]) {
+    const caixa = $(id);
+    if (!caixa) continue;
+    caixa.hidden = estado.anexos.length === 0;
+    caixa.innerHTML = conteudo;
+  }
 }
 
 function limparAnexos() {
   estado.anexos = [];
   renderAnexos();
   atualizarBotaoEnviar();
+  atualizarStudioEnviar();
 }
 
-function montarPromptComAnexos(texto) {
-  const blocos = estado.anexos
+function montarPromptComAnexos(texto, anexos = estado.anexos) {
+  const blocos = anexos
     .filter((anexo) => anexo.tipo !== "imagem" && typeof anexo.conteudo === "string" && anexo.conteudo.trim())
     .map((anexo) => {
       const rotulo = anexo.tipo === "codigo" ? "Código" : "Arquivo";
@@ -842,34 +879,10 @@ function usarCanvasNoChat() {
   $("input-prompt").focus();
 }
 
-/* ========================= Modal de código ========================= */
-
-function abrirModalCodigo() {
-  $("modal-codigo").hidden = false;
-  $("codigo-texto").focus();
-}
-
-function fecharModalCodigo() {
-  $("modal-codigo").hidden = true;
-}
-
-function anexarCodigoDoModal() {
-  const codigo = $("codigo-texto").value.trim();
-  if (!codigo) {
-    toast("Cole algum código antes de anexar.");
-    return;
-  }
-  const linguagem = $("codigo-lang").value.trim() || "texto";
-  adicionarAnexo({
-    nome: `trecho.${linguagem}`,
-    tipo: "codigo",
-    mime: "text/plain",
-    conteudo: codigo,
-    lang: linguagem,
-    tamanho: codigo.length
-  });
-  $("codigo-texto").value = "";
-  fecharModalCodigo();
+function abrirCriadorCodigo() {
+  estado.estudioTool = "codigo";
+  mudarView("estudio");
+  $("studio-input").focus();
 }
 
 async function montarInstrucaoSistema(pergunta) {
@@ -1420,12 +1433,6 @@ function atualizarNav() {
       botao.dataset.view === estado.view &&
       !(estado.view === "estudio" && estado.estudioTool === "imagens");
     botao.classList.toggle("active", ativo);
-  });
-  document.querySelectorAll(".sidebar-nav [data-estudio-atalho]").forEach((botao) => {
-    botao.classList.toggle(
-      "active",
-      estado.view === "estudio" && botao.dataset.estudioAtalho === estado.estudioTool
-    );
   });
 }
 
@@ -2672,8 +2679,11 @@ function preencherAvatar(elemento, perfil) {
 
 function renderPerfil() {
   const perfil = estado.usuario || {};
+  const nome = perfil.nome || "Visitante";
   preencherAvatar($("avatar-usuario"), perfil);
-  $("nome-usuario").textContent = perfil.nome || "Visitante";
+  $("nome-usuario").textContent = nome;
+  $("chat-user-name").textContent = nome.split(/\s+/)[0] || "Visitante";
+  $("studio-user-name").textContent = nome.split(/\s+/)[0] || "Visitante";
   $("email-usuario").textContent = estado.local ? "Modo local" : perfil.email || "";
   renderConfiguracoes();
 }
@@ -3557,7 +3567,7 @@ const ESTUDIO_TOOLS = {
     titulo: "Criar imagens",
     subtitulo: "Use um modelo ou descreva uma ideia. As imagens são geradas de graça pelos modelos gratuitos do UnoRouter.",
     placeholder: "Descreva sua imagem",
-    icone: "#i-canvas",
+    icone: "#i-imagem",
     tipo: "imagem",
     opcoes: [
       {
@@ -3599,8 +3609,8 @@ const ESTUDIO_TOOLS = {
   codigo: {
     chip: "Código",
     titulo: "Criar código",
-    subtitulo: "Descreva o programa, cole um trecho ou peça uma revisão. O resultado aparece aqui mesmo.",
-    placeholder: "Descreva o código ou cole um trecho",
+    subtitulo: "Descreva o que quer criar ou anexe arquivos para revisar. O resultado aparece aqui mesmo.",
+    placeholder: "Descreva o que criar ou peça para revisar os arquivos anexados",
     icone: "#i-codigo",
     tipo: "codigo",
     opcoes: [
@@ -3642,7 +3652,7 @@ const ESTUDIO_TOOLS = {
     titulo: "Traduzir textos",
     subtitulo: "Cole o texto e escolha o idioma. A tradução mantém o tom e a formatação.",
     placeholder: "Cole o texto que deseja traduzir",
-    icone: "#i-externo",
+    icone: "#i-tradutor",
     tipo: "texto",
     opcoes: [
       {
@@ -3723,7 +3733,7 @@ const ESTUDIO_TOOLS = {
     titulo: "Resumir textos",
     subtitulo: "Transforme textos longos em tópicos, parágrafos ou uma tabela objetiva.",
     placeholder: "Cole o texto que deseja resumir",
-    icone: "#i-livro",
+    icone: "#i-resumo",
     tipo: "texto",
     opcoes: [
       {
@@ -3761,7 +3771,7 @@ const ESTUDIO_TOOLS = {
     titulo: "Escrever e-mails",
     subtitulo: "Descreva o contexto e receba assunto, corpo e assinatura prontos.",
     placeholder: "Descreva o e-mail que precisa escrever",
-    icone: "#i-chat",
+    icone: "#i-email",
     tipo: "texto",
     opcoes: [
       {
@@ -3800,7 +3810,7 @@ const ESTUDIO_TOOLS = {
     titulo: "Criar flashcards",
     subtitulo: "Transforme um conteúdo em cartões com respostas para escolher e corrigir.",
     placeholder: "Cole o conteúdo que deseja estudar",
-    icone: "#i-spark",
+    icone: "#i-flashcards",
     tipo: "texto",
     opcoes: [
       {
@@ -3848,7 +3858,7 @@ const ESTUDIO_TOOLS = {
     titulo: "Criar quiz",
     subtitulo: "Gere perguntas de múltipla escolha com gabarito comentado.",
     placeholder: "Cole o conteúdo ou descreva o tema do quiz",
-    icone: "#i-livro",
+    icone: "#i-quiz",
     tipo: "texto",
     opcoes: [
       {
@@ -3886,7 +3896,7 @@ const ESTUDIO_TOOLS = {
     titulo: "Corrigir textos",
     subtitulo: "Corrija gramática, ortografia e clareza com a lista de alterações.",
     placeholder: "Cole o texto que deseja corrigir",
-    icone: "#i-nova",
+    icone: "#i-gramatica",
     tipo: "texto",
     opcoes: [
       {
@@ -3923,7 +3933,7 @@ const ESTUDIO_TOOLS = {
     titulo: "E-commerce & Shopping",
     subtitulo: "Pesquise qualquer produto e compare modelos e preços no Mercado Livre, Americanas, Amazon e mais.",
     placeholder: "Digite o produto ou modelo (ex: Celular Samsung Galaxy S24)",
-    icone: "#i-busca",
+    icone: "#i-cesta",
     tipo: "texto",
     opcoes: [
       {
@@ -3986,6 +3996,19 @@ function renderEstudio() {
   const chave = ESTUDIO_TOOLS[estado.estudioTool] ? estado.estudioTool : "imagens";
   estado.estudioTool = chave;
   const meta = ESTUDIO_TOOLS[chave];
+  const acoes = {
+    imagens: "Gerar imagem",
+    codigo: "Criar código",
+    tradutor: "Traduzir texto",
+    reescritor: "Reescrever texto",
+    resumidor: "Resumir texto",
+    email: "Escrever e-mail",
+    flashcards: "Criar flashcards",
+    quiz: "Criar quiz",
+    gramatica: "Revisar texto",
+    shopping: "Pesquisar produtos"
+  };
+  const acao = acoes[chave] || "Gerar resultado";
 
   estado.estudioOpcoes = {};
   for (const opcao of meta.opcoes) estado.estudioOpcoes[opcao.id] = opcao.padrao;
@@ -3994,8 +4017,12 @@ function renderEstudio() {
   estado.estudioAbort?.abort?.();
   estado.estudioAbort = null;
 
+  $("studio-current-mode").querySelector("span").textContent = meta.chip;
   $("studio-titulo").textContent = meta.titulo;
   $("studio-subtitulo").textContent = meta.subtitulo;
+  $("studio-enviar").setAttribute("aria-label", acao);
+  $("studio-enviar").title = acao;
+  $("studio-hint").textContent = `Enter para ${acao.toLowerCase()} · Shift + Enter quebra linha`;
   $("studio-badge-uso").setAttribute("href", meta.icone);
   $("studio-modo-uso").setAttribute("href", meta.icone);
   $("studio-modo-texto").textContent = meta.chip;
@@ -4014,6 +4041,7 @@ function renderEstudio() {
 
   renderStudioOpcoes(meta);
   renderStudioGaleria(meta);
+  renderStudioToolsGrid();
   renderStudioToolsMenu();
   renderStudioModelos();
   atualizarNav();
@@ -4068,6 +4096,39 @@ function renderStudioGaleria(meta) {
     .join("");
 }
 
+function renderStudioToolsGrid() {
+  const grade = $("studio-tools-grid");
+  grade.innerHTML = Object.entries(ESTUDIO_TOOLS)
+    .map(
+      ([chave, meta]) => `<button type="button" class="studio-tool-card ${chave === estado.estudioTool ? "ativo" : ""}" data-estudio-tool="${chave}" aria-pressed="${chave === estado.estudioTool}">
+        <span class="studio-tool-icon"><svg class="ico"><use href="${meta.icone}" /></svg></span>
+        <span class="studio-tool-copy"><strong>${escaparHtml(meta.chip)}</strong><small>${escaparHtml(meta.placeholder)}</small></span>
+      </button>`
+    )
+    .join("");
+  prepararCarrosselSugestoes($("chat-mode-suggestions"));
+}
+
+function prepararCarrosselSugestoes(container) {
+  if (!container) return;
+  const trilho = container.querySelector(".suggestion-carousel-track");
+  const grupo = container.querySelector("#home-suggestion-group");
+  if (!trilho || !grupo) return;
+  trilho.querySelectorAll('.suggestion-carousel-group[aria-hidden="true"]').forEach((item) => item.remove());
+
+  const copia = grupo.cloneNode(true);
+  copia.removeAttribute("id");
+  copia.setAttribute("aria-hidden", "true");
+  copia.querySelectorAll("[id]").forEach((item) => item.removeAttribute("id"));
+  copia.querySelectorAll("button, a, input, select, textarea").forEach((item) => item.setAttribute("tabindex", "-1"));
+  trilho.appendChild(copia);
+  container.classList.add("suggestion-carousel");
+  container.setAttribute("role", "region");
+  container.setAttribute("aria-roledescription", "carrossel");
+  const quantidade = grupo.querySelectorAll(".chat-mode-card, .studio-tool-card").length;
+  container.style.setProperty("--carousel-duration", `${Math.max(32, quantidade * 4.8)}s`);
+}
+
 function renderStudioToolsMenu() {
   $("studio-tools-menu").innerHTML = Object.entries(ESTUDIO_TOOLS)
     .map(
@@ -4108,7 +4169,7 @@ function ajustarAlturaStudio() {
 function atualizarStudioEnviar() {
   const botao = $("studio-enviar");
   if (!botao) return;
-  const vazio = !$("studio-input").value.trim();
+  const vazio = !$("studio-input").value.trim() && !pedidoPadraoAnexo(estado.estudioTool);
   botao.disabled = vazio || estado.estudioGerando;
 }
 
@@ -4117,7 +4178,7 @@ function executarEstudioGeral() {
   const chave = estado.estudioTool;
   const meta = ESTUDIO_TOOLS[chave];
   if (!meta) return;
-  const texto = $("studio-input").value.trim();
+  const texto = $("studio-input").value.trim() || pedidoPadraoAnexo(chave);
   if (!texto) {
     toast(chave === "imagens" ? "Descreva a imagem que deseja criar." : "Descreva o que você quer criar.");
     $("studio-input").focus();
@@ -4128,22 +4189,44 @@ function executarEstudioGeral() {
 }
 
 function rotuloOpcaoEstudio(meta, id) {
-  const valor = estado.estudioOpcoes[id];
-  return meta.opcoes.find((opcao) => opcao.id === id)?.valores.find(([v]) => v === valor)?.[1] || valor || "";
+  const opcao = meta?.opcoes?.find((item) => item.id === id);
+  const selecionado = estado.estudioOpcoes?.[id];
+  const valor = opcao?.valores.some(([item]) => item === selecionado) ? selecionado : opcao?.padrao;
+  return opcao?.valores.find(([item]) => item === valor)?.[1] || valor || "";
 }
 
-function instrucaoEstudio(chave, meta) {
+function pedidoPadraoAnexo(chave) {
+  const pedidos = {
+    codigo: "Revise os arquivos anexados, explique brevemente o que fazem e proponha correções para problemas encontrados.",
+    tradutor: "Traduza o conteúdo dos arquivos anexados para o idioma selecionado.",
+    reescritor: "Reescreva o conteúdo dos arquivos anexados conforme o tom e o tamanho selecionados.",
+    resumidor: "Resuma o conteúdo dos arquivos anexados no formato e tamanho selecionados.",
+    email: "Com base no conteúdo dos arquivos anexados, escreva um e-mail com o tom e idioma selecionados.",
+    flashcards: "Crie flashcards a partir do conteúdo dos arquivos anexados.",
+    quiz: "Crie um quiz a partir do conteúdo dos arquivos anexados.",
+    gramatica: "Revise a gramática e a clareza do conteúdo dos arquivos anexados."
+  };
+  const temAnexoTextual = estado.anexos.some(
+    (anexo) => anexo.tipo !== "imagem" && typeof anexo.conteudo === "string" && anexo.conteudo.trim()
+  );
+  return temAnexoTextual ? pedidos[chave] || "" : "";
+}
+
+function instrucaoEstudio(chave, meta = ESTUDIO_TOOLS[chave], formatoEstruturado = false) {
   const base =
     "Você é o WillIAn, assistente de IA da W3Labs. Responda em português do Brasil, em Markdown bem formatado, sem inventar dados.";
+  if (chave === "imagens") {
+    return `${base} Ajude o usuário a transformar sua ideia visual em uma descrição detalhada, perguntando sobre assunto, estilo, composição, iluminação e proporção quando esses pontos forem importantes. Não afirme que a imagem foi gerada nesta conversa; explique que a geração está disponível na ferramenta Imagens do Estúdio IA.`;
+  }
   if (chave === "codigo") {
-    return `${base} Você é um engenheiro de software sênior. Tarefa: ${rotuloOpcaoEstudio(meta, "tarefa").toLowerCase()} em ${rotuloOpcaoEstudio(meta, "linguagem")}. Escreva o código em blocos com a linguagem marcada e explique em poucas linhas logo depois.`;
+    return `${base} Você é um engenheiro de software sênior. Tarefa preferida: ${rotuloOpcaoEstudio(meta, "tarefa").toLowerCase()} em ${rotuloOpcaoEstudio(meta, "linguagem")}. Siga o pedido explícito do usuário se ele indicar outra tarefa. Use os arquivos anexados como fonte ao revisar código; não peça que o usuário cole o código no campo. Se não houver arquivo anexado, crie o que foi descrito. Entregue arquivos completos em blocos com a linguagem marcada e explique as alterações em poucas linhas.`;
   }
   if (chave === "tradutor") {
     const idioma = rotuloOpcaoEstudio(meta, "idioma");
     return `${base} Traduza o texto do usuário para ${idioma}, com registro ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Entregue a tradução e, se necessário, notas curtas de adaptação.`;
   }
   if (chave === "reescritor") {
-    const tamanho = { manter: "mantendo o tamanho", encurtar: "mais curto", expandir: "mais detalhado" }[estado.estudioOpcoes.tamanho] || "";
+    const tamanho = { manter: "mantendo o tamanho", encurtar: "mais curto", expandir: "mais detalhado" }[rotuloOpcaoEstudio(meta, "tamanho").toLowerCase()] || "";
     return `${base} Reescreva o texto do usuário em tom ${rotuloOpcaoEstudio(meta, "tom").toLowerCase()}, ${tamanho}. Preserve o significado original.`;
   }
   if (chave === "resumidor") {
@@ -4155,22 +4238,31 @@ function instrucaoEstudio(chave, meta) {
   if (chave === "flashcards") {
     const quantidade = rotuloOpcaoEstudio(meta, "quantidade");
     const nivel = rotuloOpcaoEstudio(meta, "nivel").toLowerCase();
-    if (estado.estudioOpcoes.modo === "escolha") {
+    if (!formatoEstruturado) {
+      if (rotuloOpcaoEstudio(meta, "modo").toLowerCase().includes("escolha")) {
+        return `${base} Crie ${quantidade} flashcards de múltipla escolha no nível ${nivel}. Em Markdown, numere cada cartão, escreva uma pergunta e quatro alternativas (A–D). Depois dos cartões, inclua um gabarito separado com a resposta correta e uma explicação curta de cada item.`;
+      }
+      return `${base} Crie ${quantidade} flashcards no nível ${nivel}. Em Markdown, numere os cartões e separe claramente cada pergunta da resposta; mantenha respostas curtas e autossuficientes.`;
+    }
+    if (rotuloOpcaoEstudio(meta, "modo").toLowerCase().includes("escolha")) {
       return `${base} Gere ${quantidade} flashcards de múltipla escolha no nível ${nivel} sobre o conteúdo do usuário. Responda APENAS com um JSON válido, sem crases de código e sem qualquer texto antes ou depois, no formato exato: [{"pergunta":"...","opcoes":["...","...","...","..."],"correta":0,"explicacao":"..."}]. Cada cartão deve ter exatamente 4 opções curtas e plausíveis, com apenas uma correta; "correta" é o índice da opção correta (0 a 3); "explicacao" justifica a resposta em uma frase. Varie a posição da alternativa correta entre os cartões.`;
     }
-    return `${base} Gere ${quantidade} flashcards no nível ${nivel} sobre o conteúdo do usuário. Use uma tabela Markdown com as colunas Pergunta e Resposta.`;
+    return `${base} Gere ${quantidade} flashcards no nível ${nivel} sobre o conteúdo do usuário. Responda APENAS com um JSON válido, sem crases ou texto extra, no formato: [{"pergunta":"...","resposta":"..."}]. Cada pergunta deve testar um conceito importante; cada resposta deve ser curta, correta e autossuficiente.`;
   }
   if (chave === "quiz") {
-    return `${base} Crie ${rotuloOpcaoEstudio(meta, "quantidade")} perguntas de múltipla escolha no nível ${rotuloOpcaoEstudio(meta, "dificuldade").toLowerCase()} sobre o conteúdo do usuário. Mostre o gabarito comentado no final.`;
+    if (!formatoEstruturado) {
+      return `${base} Crie ${rotuloOpcaoEstudio(meta, "quantidade")} perguntas de múltipla escolha no nível ${rotuloOpcaoEstudio(meta, "dificuldade").toLowerCase()}. Em Markdown, apresente quatro alternativas por pergunta sem revelar a resposta junto dela. Ao final, inclua um gabarito numerado com a alternativa correta e uma explicação curta.`;
+    }
+    return `${base} Crie ${rotuloOpcaoEstudio(meta, "quantidade")} perguntas de múltipla escolha no nível ${rotuloOpcaoEstudio(meta, "dificuldade").toLowerCase()} sobre o conteúdo do usuário. Responda APENAS com um JSON válido, sem crases ou texto extra, no formato: [{"pergunta":"...","opcoes":["...","...","...","..."],"correta":0,"explicacao":"..."}]. Cada questão deve ter exatamente 4 alternativas plausíveis, apenas uma correta; "correta" é o índice da alternativa correta de 0 a 3; explique a resposta em uma frase e varie a posição da correta.`;
   }
   if (chave === "gramatica") {
-    const estilo = { revisao: "revisão leve, mantendo a voz do autor", reescrita: "reescrita completa para maior clareza" }[estado.estudioOpcoes.estilo] || "";
+    const estilo = { "revisão leve": "revisão leve, mantendo a voz do autor", reescrita: "reescrita completa para maior clareza" }[rotuloOpcaoEstudio(meta, "estilo").toLowerCase()] || "";
     return `${base} Corrija gramática, ortografia e clareza do texto do usuário (${estilo}), com registro ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Mostre a versão corrigida e uma lista curta de alterações.`;
   }
   if (chave === "shopping") {
     const loja = rotuloOpcaoEstudio(meta, "loja");
     const foco = rotuloOpcaoEstudio(meta, "ordenar");
-    return `${base} Pesquise na web o produto solicitado pelo usuário com foco em ${foco.toLowerCase()}, priorizando ${loja === "Todas as lojas" ? "Mercado Livre, Americanas, Amazon e Magazine Luiza" : loja}. Compare os principais modelos disponíveis, faixas de preço em reais (R$), especificações-chave e links ou referências reais encontradas. Apresente em tabela Markdown clara e uma recomendação final.`;
+    return `${base} Pesquise na web o produto solicitado pelo usuário com foco em ${foco.toLowerCase()}, priorizando ${loja === "Todas as lojas" ? "Mercado Livre, Americanas, Amazon e Magazine Luiza" : loja}. Compare modelos usando somente dados e links encontrados nas fontes consultadas. Nunca invente preço, disponibilidade, avaliação ou URL; sinalize claramente quando algum dado não puder ser verificado. Apresente em tabela Markdown com produto, preço encontrado, principais especificações e link da fonte, seguida por uma recomendação objetiva.`;
   }
   return base;
 }
@@ -4179,7 +4271,14 @@ async function gerarImagemEstudio(texto) {
   if (estado.estudioGerando) return;
   const [largura, altura] = TAMANHOS_IMAGEM[estado.estudioOpcoes.proporcao] || TAMANHOS_IMAGEM.quadrado;
   const estilo = ESTILOS_IMAGEM[estado.estudioOpcoes.formato] || ESTILOS_IMAGEM.fotorrealista;
-  const promptFinal = `${texto}. ${estilo}`;
+  const promptFinal = [
+    `Crie uma imagem original seguindo fielmente esta descrição: "${texto.trim()}".`,
+    `Direção visual: ${estilo}.`,
+    "Construa uma composição clara e equilibrada, com o assunto principal bem definido e enquadrado por inteiro.",
+    "Use iluminação coerente, profundidade, texturas nítidas e detalhes ricos sem poluir a cena.",
+    "Mantenha consistência visual entre cores, materiais, perspectiva e elementos de fundo.",
+    "Não adicione letras, logotipos ou marcas d'água, a menos que tenham sido pedidos explicitamente."
+  ].join("\n");
   const modelo = estado.modeloImagem;
 
   const caixa = $("studio-result");
@@ -4240,7 +4339,7 @@ async function gerarImagemEstudio(texto) {
     estado.estudioUltimo = { chave: "imagens", prompt: texto, url, largura, altura, modelo };
     let finalizada = false;
     const finalizar = () => {
-      if (finalizada) return;
+      if (finalizada || sinal.aborted || estado.estudioAbort !== controlador) return;
       finalizada = true;
       moldura.classList.remove("gerando");
       if (estado.estudioAbort === controlador) {
@@ -4250,10 +4349,10 @@ async function gerarImagemEstudio(texto) {
       }
       if (estado.estudioUltimo?.url !== url) return;
       if (!/^https?:/i.test(url)) {
-        toast("Imagem gerada. Use Abrir imagem para salvar em arquivo.");
+        toast("Imagem gerada. Use Baixar imagem para salvá-la no dispositivo.");
         return;
       }
-      adicionarCriacao({
+      const salva = dados?.urlPersistivel !== false && adicionarCriacao({
         tipo: "imagem",
         ferramenta: "imagens",
         titulo: texto.replace(/\s+/g, " ").slice(0, 70),
@@ -4263,19 +4362,27 @@ async function gerarImagemEstudio(texto) {
         altura,
         modelo
       });
-      toast(
-        provedorUsado === "UnoRouter"
-          ? "Imagem gerada e salva na Biblioteca."
-          : `UnoRouter indisponível agora; imagem gerada com ${provedorUsado} e salva na Biblioteca.`
-      );
+      if (!salva) {
+        toast("Imagem gerada, mas não foi salva na Biblioteca. Baixe-a para não perdê-la.");
+      } else {
+        toast(
+          provedorUsado === "UnoRouter"
+            ? "Imagem gerada e salva na Biblioteca."
+            : `UnoRouter indisponível agora; imagem gerada com ${provedorUsado} e salva na Biblioteca.`
+        );
+      }
     };
 
     imagem.addEventListener("load", finalizar, { once: true });
     imagem.addEventListener(
       "error",
       () => {
+        if (sinal.aborted || estado.estudioAbort !== controlador) return;
         moldura.classList.remove("gerando");
-        moldura.innerHTML = `<p class="studio-erro">O gerador gratuito de imagens está limitando os pedidos agora. Aguarde alguns segundos e clique em Nova variação.</p>`;
+        moldura.innerHTML = `<p class="studio-erro">A imagem foi gerada, mas não pôde ser carregada. Verifique a conexão ou tente gerar outra variação.</p>`;
+        const abrir = caixa.querySelector('[data-studio-acao="abrir-imagem"]');
+        if (abrir) abrir.disabled = true;
+        if (estado.estudioUltimo) estado.estudioUltimo.url = "";
         if (estado.estudioAbort === controlador) {
           estado.estudioGerando = false;
           estado.estudioAbort = null;
@@ -4285,15 +4392,23 @@ async function gerarImagemEstudio(texto) {
       { once: true }
     );
 
+    if (/^data:image\//i.test(url)) {
+      const botaoAbrir = caixa.querySelector('[data-studio-acao="abrir-imagem"]');
+      if (botaoAbrir) botaoAbrir.innerHTML = '<svg class="ico"><use href="#i-baixar" /></svg>Baixar imagem';
+    }
     imagem.src = url;
     if (imagem.complete && imagem.naturalWidth) finalizar();
   } catch (erro) {
+    if (sinal.aborted || estado.estudioAbort !== controlador) return;
     if (erro?.name === "AbortError") {
       caixa.hidden = true;
       caixa.innerHTML = "";
       return;
     }
     moldura.classList.remove("gerando");
+    if (estado.estudioUltimo) estado.estudioUltimo.url = "";
+    const abrir = caixa.querySelector('[data-studio-acao="abrir-imagem"]');
+    if (abrir) abrir.disabled = true;
     const link = erro?.link
       ? ` <a href="${escaparHtml(erro.link)}" target="_blank" rel="noopener">Ajustar consentimentos</a>`
       : "";
@@ -4310,7 +4425,7 @@ async function gerarImagemEstudio(texto) {
 
 const LETRAS_FLASHCARD = "ABCDEFGH";
 
-function parsearFlashcards(texto) {
+function parsearListaEstudio(texto) {
   const bruto = String(texto || "")
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/```\s*$/, "")
@@ -4318,13 +4433,16 @@ function parsearFlashcards(texto) {
   const inicio = bruto.indexOf("[");
   const fim = bruto.lastIndexOf("]");
   if (inicio === -1 || fim <= inicio) return [];
-  let lista;
   try {
-    lista = JSON.parse(bruto.slice(inicio, fim + 1));
+    const lista = JSON.parse(bruto.slice(inicio, fim + 1));
+    return Array.isArray(lista) ? lista : [];
   } catch {
     return [];
   }
-  if (!Array.isArray(lista)) return [];
+}
+
+function parsearFlashcards(texto) {
+  const lista = parsearListaEstudio(texto);
   const cartoes = [];
   for (const item of lista) {
     if (!item || typeof item !== "object") continue;
@@ -4345,6 +4463,16 @@ function parsearFlashcards(texto) {
   return cartoes;
 }
 
+function parsearFlashcardsClassicos(texto) {
+  return parsearListaEstudio(texto)
+    .filter((item) => item && typeof item === "object")
+    .map((item) => ({
+      pergunta: String(item.pergunta || "").trim(),
+      resposta: String(item.resposta || "").trim()
+    }))
+    .filter((cartao) => cartao.pergunta && cartao.resposta);
+}
+
 function embaralharFlashcard(cartao) {
   const indices = cartao.opcoes.map((_, indice) => indice);
   for (let i = indices.length - 1; i > 0; i--) {
@@ -4359,7 +4487,8 @@ function embaralharFlashcard(cartao) {
   };
 }
 
-function renderFlashcardsQuiz(cartoes) {
+function renderFlashcardsQuiz(cartoes, tipo = "flashcards") {
+  if (tipo === "quiz") return renderQuizEstudio(cartoes);
   const cards = cartoes
     .map(
       (cartao, indice) => `<article class="flash-card" data-flash-index="${indice}" data-correta="${cartao.correta}">
@@ -4396,6 +4525,75 @@ function renderFlashcardsQuiz(cartoes) {
   </div>`;
 }
 
+function renderQuizEstudio(cartoes) {
+  const cards = cartoes
+    .map(
+      (cartao, indice) => `<article class="flash-card quiz-pergunta" data-flash-index="${indice}" data-correta="${cartao.correta}"${indice ? " hidden" : ""}>
+        <div class="flash-card-topo">
+          <span class="flash-num">Pergunta ${indice + 1}</span>
+          <span class="flash-resultado" aria-live="polite"></span>
+        </div>
+        <h3 class="flash-pergunta">${escaparHtml(cartao.pergunta)}</h3>
+        <div class="flash-opcoes">
+          ${cartao.opcoes
+            .map(
+              (opcao, opcaoIndice) => `<button type="button" class="flash-opt" data-flash-opcao="${opcaoIndice}">
+                <span class="flash-letra">${LETRAS_FLASHCARD[opcaoIndice] || opcaoIndice + 1}</span>
+                <span class="flash-texto">${escaparHtml(opcao)}</span>
+              </button>`
+            )
+            .join("")}
+        </div>
+        ${
+          cartao.explicacao
+            ? `<p class="flash-explica" hidden>${escaparHtml(cartao.explicacao)}</p>`
+            : ""
+        }
+      </article>`
+    )
+    .join("");
+
+  return `<div class="flash-quiz quiz-estudio" data-quiz-indice="0" data-quiz-total="${cartoes.length}">
+    <div class="flash-placar quiz-placar">
+      <span data-quiz-progresso>Pergunta 1 de ${cartoes.length}</span>
+      <span>Acertos: <strong data-flash-acertos>0</strong></span>
+    </div>
+    <div class="flash-lista">${cards}</div>
+    <div class="quiz-conclusao" data-quiz-conclusao hidden>
+      <svg class="ico"><use href="#i-quiz" /></svg>
+      <h3>Quiz concluído</h3>
+      <p data-quiz-nota></p>
+      <button type="button" class="flash-reiniciar" data-flash-acao="rever">Rever respostas</button>
+    </div>
+    <div class="quiz-controls" data-quiz-controls>
+      <button type="button" class="flash-reiniciar" data-flash-acao="quiz-anterior" disabled>Anterior</button>
+      <button type="button" class="quiz-proximo" data-flash-acao="quiz-proximo" disabled>Responder para continuar</button>
+    </div>
+    <button type="button" class="flash-reiniciar quiz-reiniciar" data-flash-acao="reiniciar">Recomeçar quiz</button>
+  </div>`;
+}
+
+function renderFlashcardsClassicos(cartoes) {
+  const cards = cartoes
+    .map(
+      (cartao, indice) => `<article class="flash-card flash-card-classico">
+        <div class="flash-card-topo"><span class="flash-num">Cartão ${indice + 1}</span></div>
+        <h3 class="flash-pergunta">${escaparHtml(cartao.pergunta)}</h3>
+        <button type="button" class="flash-revelar" data-flash-revelar aria-expanded="false">Mostrar resposta</button>
+        <div class="flash-explica" data-flash-resposta hidden><strong>Resposta</strong><p>${escaparHtml(cartao.resposta)}</p></div>
+      </article>`
+    )
+    .join("");
+
+  return `<div class="flash-quiz">
+    <div class="flash-placar">
+      <span>${cartoes.length} cartões · revele a resposta quando quiser</span>
+      <button type="button" class="flash-reiniciar" data-flash-acao="reiniciar">Reiniciar</button>
+    </div>
+    <div class="flash-lista">${cards}</div>
+  </div>`;
+}
+
 function textoFlashcards(cartoes) {
   return cartoes
     .map(
@@ -4405,6 +4603,10 @@ function textoFlashcards(cartoes) {
         }`
     )
     .join("\n\n");
+}
+
+function textoFlashcardsClassicos(cartoes) {
+  return cartoes.map((cartao, indice) => `${indice + 1}. ${cartao.pergunta}\nResposta: ${cartao.resposta}`).join("\n\n");
 }
 
 function responderFlashcard(botao) {
@@ -4428,16 +4630,74 @@ function responderFlashcard(botao) {
   const explicacao = cartao.querySelector(".flash-explica");
   if (explicacao) explicacao.hidden = false;
   atualizarPlacarFlashcards();
+  atualizarQuizEstudio();
 }
 
 function atualizarPlacarFlashcards() {
-  const placar = document.querySelector("[data-flash-acertos]");
+  const placar = document.querySelector("#studio-result [data-flash-acertos]");
   if (!placar) return;
   placar.textContent = document.querySelectorAll("#studio-result .flash-card.acertou").length;
 }
 
+function atualizarQuizEstudio() {
+  const quiz = document.querySelector("#studio-result .quiz-estudio");
+  if (!quiz) return;
+  const indice = Number(quiz.dataset.quizIndice);
+  const total = Number(quiz.dataset.quizTotal);
+  const pergunta = quiz.querySelector(`[data-flash-index="${indice}"]`);
+  const respondida = pergunta?.dataset.respondido === "1";
+  const progresso = quiz.querySelector("[data-quiz-progresso]");
+  const anterior = quiz.querySelector('[data-flash-acao="quiz-anterior"]');
+  const proximo = quiz.querySelector('[data-flash-acao="quiz-proximo"]');
+  if (progresso) progresso.textContent = `Pergunta ${indice + 1} de ${total}`;
+  if (anterior) anterior.disabled = indice === 0;
+  if (proximo) {
+    proximo.disabled = !respondida;
+    proximo.textContent = indice === total - 1 ? "Finalizar quiz" : "Próxima pergunta";
+  }
+}
+
+function navegarQuizEstudio(acao) {
+  const quiz = document.querySelector("#studio-result .quiz-estudio");
+  if (!quiz) return;
+  const cards = [...quiz.querySelectorAll(".quiz-pergunta")];
+  const total = cards.length;
+  let indice = Number(quiz.dataset.quizIndice);
+  if (acao === "rever") {
+    cards.forEach((card) => (card.hidden = false));
+    quiz.querySelector("[data-quiz-controls]").hidden = true;
+    quiz.querySelector("[data-quiz-conclusao]").hidden = true;
+    return;
+  }
+  if (acao === "quiz-anterior") indice = Math.max(0, indice - 1);
+  else if (acao === "quiz-proximo") {
+    if (cards[indice]?.dataset.respondido !== "1") return;
+    if (indice === total - 1) {
+      cards.forEach((card) => (card.hidden = true));
+      quiz.querySelector("[data-quiz-controls]").hidden = true;
+      quiz.querySelector("[data-quiz-conclusao]").hidden = false;
+      const acertos = Number(quiz.querySelector("[data-flash-acertos]")?.textContent || 0);
+      const percentual = total ? Math.round((acertos / total) * 100) : 0;
+      quiz.querySelector("[data-quiz-nota]").textContent = `${percentual}% · ${acertos} de ${total} respostas corretas`;
+      return;
+    }
+    indice += 1;
+  }
+  cards.forEach((card, cardIndice) => (card.hidden = cardIndice !== indice));
+  quiz.dataset.quizIndice = String(indice);
+  atualizarQuizEstudio();
+}
+
 function reiniciarFlashcards() {
   document.querySelectorAll("#studio-result .flash-card").forEach((cartao) => {
+    const botaoRevelar = cartao.querySelector("[data-flash-revelar]");
+    if (botaoRevelar) {
+      const resposta = cartao.querySelector("[data-flash-resposta]");
+      if (resposta) resposta.hidden = true;
+      botaoRevelar.textContent = "Mostrar resposta";
+      botaoRevelar.setAttribute("aria-expanded", "false");
+      return;
+    }
     delete cartao.dataset.respondido;
     cartao.classList.remove("respondido", "acertou", "errou");
     const resultado = cartao.querySelector(".flash-resultado");
@@ -4452,6 +4712,15 @@ function reiniciarFlashcards() {
     const explicacao = cartao.querySelector(".flash-explica");
     if (explicacao) explicacao.hidden = true;
   });
+  const quiz = document.querySelector("#studio-result .quiz-estudio");
+  if (quiz) {
+    quiz.dataset.quizIndice = "0";
+    quiz.querySelectorAll(".quiz-pergunta").forEach((card, indice) => (card.hidden = indice !== 0));
+    quiz.querySelector("[data-quiz-conclusao]").hidden = true;
+    quiz.querySelector("[data-quiz-controls]").hidden = false;
+    quiz.querySelector("[data-quiz-nota]").textContent = "";
+    atualizarQuizEstudio();
+  }
   atualizarPlacarFlashcards();
 }
 
@@ -4475,32 +4744,56 @@ function htmlPesquisandoWeb(shopping = false) {
 
 async function gerarTextoEstudio(texto, meta, chave) {
   const modoEscolha = chave === "flashcards" && estado.estudioOpcoes.modo === "escolha";
+  const modoClassico = chave === "flashcards" && estado.estudioOpcoes.modo === "classico";
+  const modoQuiz = chave === "quiz";
+  const modoInterativo = modoEscolha || modoQuiz;
   const modoShopping = chave === "shopping";
+  const rotulosCopiar = {
+    tradutor: "Copiar tradução",
+    reescritor: "Copiar texto",
+    resumidor: "Copiar resumo",
+    email: "Copiar e-mail",
+    flashcards: "Copiar cartões",
+    quiz: "Copiar quiz",
+    gramatica: "Copiar revisão",
+    shopping: "Copiar comparação"
+  };
+  const rotuloCopiar = chave === "codigo" ? "Copiar código" : rotulosCopiar[chave] || "Copiar";
+  const acaoCopiar = chave === "codigo" ? "copiar-codigo" : "copiar";
+  const acoes = [
+    { acao: acaoCopiar, icone: "#i-copiar", rotulo: rotuloCopiar },
+    ...(["flashcards", "quiz"].includes(chave) ? [] : [{ acao: "canvas", icone: "#i-canvas", rotulo: "Canvas" }]),
+    ...(chave === "email" ? [{ acao: "abrir-email", icone: "#i-email", rotulo: "Abrir no e-mail" }] : []),
+    { acao: "regenerar", icone: "#i-atualizar", rotulo: chave === "imagens" ? "Nova versão" : "Regenerar" }
+  ];
   const caixa = $("studio-result");
   caixa.hidden = false;
   caixa.innerHTML = `<article class="studio-card">
     <header class="studio-card-head">
       <span class="studio-card-tag">${escaparHtml(meta.chip)}</span>
-      <span class="studio-card-status gerando" id="studio-status">${modoShopping ? "Pesquisando" : "Gerando"}</span>
+      <span class="studio-card-status gerando" id="studio-status">${modoShopping ? "Pesquisando na web" : "Gerando"}</span>
     </header>
     <div class="md studio-md" id="studio-saida">${
       modoShopping
         ? htmlPesquisandoWeb(true)
-        : `<p class="empty-note">${modoEscolha ? "Preparando os cartões com alternativas…" : "Preparando a resposta…"}</p>`
+        : `<p class="empty-note">${
+            modoInterativo
+              ? modoQuiz ? "Preparando as perguntas…" : "Preparando os cartões com alternativas…"
+              : modoClassico ? "Preparando os cartões de pergunta e resposta…" : "Preparando a resposta…"
+          }</p>`
     }</div>
     <footer class="studio-card-foot" id="studio-foot" hidden>
       <span class="studio-card-tag" id="studio-modelo-tag">${escaparHtml(nomeModelo(estado.modelo))}</span>
       <div class="studio-card-btns">
-        <button type="button" data-studio-acao="copiar"><svg class="ico"><use href="#i-copiar" /></svg>Copiar</button>
-        <button type="button" data-studio-acao="canvas"><svg class="ico"><use href="#i-canvas" /></svg>Canvas</button>
-        <button type="button" data-studio-acao="regenerar"><svg class="ico"><use href="#i-atualizar" /></svg>Regenerar</button>
+        ${acoes.map(({ acao, icone, rotulo }) => `<button type="button" data-studio-acao="${acao}"><svg class="ico"><use href="${icone}" /></svg>${rotulo}</button>`).join("")}
       </div>
     </footer>
   </article>`;
 
   const saida = $("studio-saida");
   const status = $("studio-status");
-  const promptFinal = montarPromptComAnexos(texto).trim() || texto;
+  const anexosUsados = estado.anexos.map((anexo) => ({ ...anexo }));
+  const promptFinal = montarPromptComAnexos(texto, anexosUsados).trim() || texto;
   limparAnexos();
 
   estado.estudioGerando = true;
@@ -4509,7 +4802,7 @@ async function gerarTextoEstudio(texto, meta, chave) {
   estado.estudioAbort = controlador;
   atualizarStudioEnviar();
 
-  const onChunk = modoEscolha
+  const onChunk = modoInterativo || modoClassico
     ? () => {}
     : (delta, completo) => {
         saida.innerHTML = renderizarMarkdown(completo || delta);
@@ -4518,33 +4811,48 @@ async function gerarTextoEstudio(texto, meta, chave) {
 
   try {
     const opcoes = {
-      systemInstruction: instrucaoEstudio(chave, meta),
+      systemInstruction: instrucaoEstudio(chave, meta, modoInterativo || modoClassico),
       signal: controlador.signal,
-      reasoningLevel: "Alto"
+      reasoningLevel: "Alto",
+      webSearch: modoShopping
+        ? { ativo: true, profundidade: "basica", maxResultados: 8, idioma: "pt-BR", incluirFontes: true }
+        : false
     };
     const resultado = unoRouter
       ? await unoRouter.enviarChatUnoRouterStream(promptFinal, estado.modelo, [], onChunk, opcoes)
-      : await enviarChatLegado(promptFinal, [], onChunk, controlador.signal);
+      : await enviarChatLegado(promptFinal, [], onChunk, controlador.signal, opcoes);
 
     if (controlador.signal.aborted) return;
     const resposta = (resultado?.texto || "").trim();
+    const fontes = Array.isArray(resultado?.fontes) ? resultado.fontes : [];
+    const buscasWeb = Array.isArray(resultado?.buscasWeb) ? resultado.buscasWeb : [];
     let cartoes = [];
+    let cartoesClassicos = [];
     let textoResultado = resposta;
-    if (modoEscolha) {
+    if (modoInterativo) {
       cartoes = parsearFlashcards(resposta).map(embaralharFlashcard);
       if (cartoes.length) {
         textoResultado = textoFlashcards(cartoes);
         saida.classList.add("studio-md-flash");
-        saida.innerHTML = renderFlashcardsQuiz(cartoes);
+        saida.innerHTML = renderFlashcardsQuiz(cartoes, modoQuiz ? "quiz" : "flashcards");
+      }
+    } else if (modoClassico) {
+      cartoesClassicos = parsearFlashcardsClassicos(resposta);
+      if (cartoesClassicos.length) {
+        textoResultado = textoFlashcardsClassicos(cartoesClassicos);
+        saida.classList.add("studio-md-flash");
+        saida.innerHTML = renderFlashcardsClassicos(cartoesClassicos);
       }
     }
-    if (!cartoes.length) {
-      saida.innerHTML = renderizarMarkdown(resposta) || `<p class="empty-note">Sem resposta textual.</p>`;
+    if (!cartoes.length && !cartoesClassicos.length) {
+      saida.innerHTML =
+        renderSaidaEstudio(chave, resposta, texto, fontes, buscasWeb) ||
+        `<p class="empty-note">Sem resposta textual.</p>`;
     }
     status.classList.remove("gerando");
     status.textContent = "Concluído";
     $("studio-foot").hidden = false;
-    estado.estudioUltimo = { chave, prompt: texto, texto: textoResultado };
+    estado.estudioUltimo = { chave, prompt: texto, texto: textoResultado, fontes, anexos: anexosUsados };
 
     if (resposta) {
       adicionarCriacao({
@@ -4556,10 +4864,14 @@ async function gerarTextoEstudio(texto, meta, chave) {
       });
       toast(
         cartoes.length
-          ? `${cartoes.length} flashcards prontos. Escolha uma resposta em cada cartão.`
-          : modoEscolha
-            ? "As alternativas não foram montadas; cartões exibidos em texto."
-            : "Resultado salvo na Biblioteca."
+          ? modoQuiz
+            ? `${cartoes.length} perguntas prontas. Responda uma questão por vez.`
+            : `${cartoes.length} flashcards prontos. Escolha uma resposta em cada cartão.`
+          : cartoesClassicos.length
+            ? `${cartoesClassicos.length} flashcards prontos. Toque para revelar cada resposta.`
+            : modoInterativo || modoClassico
+              ? "Não foi possível estruturar as perguntas; a resposta foi exibida em texto."
+              : "Resultado salvo na Biblioteca."
       );
     }
   } catch (erro) {
@@ -4574,6 +4886,73 @@ async function gerarTextoEstudio(texto, meta, chave) {
       atualizarStudioEnviar();
     }
   }
+}
+
+function renderSaidaEstudio(chave, resposta, textoOriginal, fontes = [], buscasWeb = []) {
+  const markdown = aplicarCitacoesInline(renderizarMarkdown(resposta), fontes);
+  const original = textoOriginal.trim() || "Conteúdo enviado nos arquivos anexados";
+  if (["tradutor", "reescritor", "gramatica"].includes(chave)) {
+    const rotulos = {
+      tradutor: ["Texto original", "Tradução"],
+      reescritor: ["Texto original", "Texto reescrito"],
+      gramatica: ["Texto original", "Texto revisado"]
+    }[chave];
+    return `<div class="studio-compare-grid">
+      <section class="studio-compare-panel">
+        <h3>${rotulos[0]}</h3>
+        <div class="studio-compare-content">${escaparHtml(original)}</div>
+      </section>
+      <section class="studio-compare-panel studio-compare-result">
+        <h3>${rotulos[1]}</h3>
+        <div class="studio-compare-content md">${markdown}</div>
+      </section>
+    </div>`;
+  }
+  if (chave === "email") {
+    return `<article class="studio-email-preview">
+      <div class="studio-email-heading"><svg class="ico"><use href="#i-email" /></svg><span>Prévia do e-mail</span></div>
+      <div class="studio-email-body md">${markdown}</div>
+    </article>`;
+  }
+  if (chave === "resumidor") {
+    return `<article class="studio-summary-output">
+      <div class="studio-summary-heading"><svg class="ico"><use href="#i-resumo" /></svg><span>Resumo</span></div>
+      <div class="md">${markdown}</div>
+    </article>`;
+  }
+  if (chave === "codigo") {
+    return `<article class="studio-code-output">
+      <div class="studio-code-heading"><svg class="ico"><use href="#i-codigo" /></svg><span>Resultado do código</span></div>
+      <div class="md">${markdown}</div>
+    </article>`;
+  }
+  if (chave === "shopping") {
+    const fontesHtml = renderizarResultadosWeb({ fontes, buscasWeb, streaming: false });
+    const avisoFontes = fontes.some((fonte) => fonte?.url)
+      ? ""
+      : `<p class="studio-shopping-warning">Não recebemos links de fontes verificáveis nesta resposta. Confirme preços e disponibilidade antes de comprar.</p>`;
+    return `<div class="studio-shopping-output">
+      <div class="studio-shopping-heading"><svg class="ico"><use href="#i-cesta" /></svg><span>Comparação de produtos</span></div>
+      <div class="md">${markdown}</div>
+      ${fontesHtml}
+      ${avisoFontes}
+    </div>`;
+  }
+  return markdown;
+}
+
+function extrairCodigoEstudio(texto) {
+  const blocos = [...String(texto || "").matchAll(/```[^\r\n]*\r?\n([\s\S]*?)```/g)]
+    .map(([, codigo]) => codigo.replace(/\r?\n$/, ""))
+    .filter(Boolean);
+  return blocos.length ? blocos.join("\n\n") : String(texto || "");
+}
+
+function partesEmailEstudio(texto) {
+  const match = String(texto || "").match(/^\s*\*{0,2}(?:assunto|subject)\*{0,2}\s*:\s*(.+?)\s*$/im);
+  const assunto = match?.[1]?.replace(/\*+/g, "").trim() || "";
+  const corpo = match ? String(texto).replace(match[0], "").trim() : String(texto || "").trim();
+  return { assunto, corpo };
 }
 
 /* ========================= Biblioteca ========================= */
@@ -4594,16 +4973,18 @@ function carregarBiblioteca() {
 function salvarBiblioteca() {
   try {
     localStorage.setItem(chaveBiblioteca(), JSON.stringify(estado.biblioteca.slice(0, 60)));
+    return true;
   } catch {
-    /* armazenamento cheio: ignora */
+    return false;
   }
 }
 
 function adicionarCriacao(criacao) {
   estado.biblioteca.unshift({ id: idUnico(), criadoEm: Date.now(), ...criacao });
   if (estado.biblioteca.length > 60) estado.biblioteca.length = 60;
-  salvarBiblioteca();
+  const salva = salvarBiblioteca();
   if (estado.view === "biblioteca") renderBiblioteca();
+  return salva;
 }
 
 function apagarCriacao(id) {
@@ -4812,6 +5193,8 @@ function atualizarFin() {
 /* ========================= Eventos ========================= */
 
 function ligarEventos() {
+  renderStudioToolsGrid();
+
   $("btn-tema-topo").addEventListener("click", () => {
     aplicarTema(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
   });
@@ -5124,7 +5507,7 @@ function ligarEventos() {
       mudarView("estudio");
       abrirEstudioTool(tool);
     } else if (acao === "arquivo") $("input-arquivo").click();
-    else if (acao === "codigo") abrirModalCodigo();
+    else if (acao === "codigo") abrirCriadorCodigo();
     else if (acao === "canvas") abrirCanvas($("input-prompt").value.trim());
   });
 
@@ -5133,20 +5516,16 @@ function ligarEventos() {
     evento.target.value = "";
   });
 
-  $("anexos").addEventListener("click", (evento) => {
-    const botao = evento.target.closest("[data-remover-anexo]");
-    if (!botao) return;
-    estado.anexos = estado.anexos.filter((anexo) => String(anexo.id) !== String(botao.dataset.removerAnexo));
-    renderAnexos();
-    atualizarBotaoEnviar();
-  });
-
-  $("btn-codigo-fechar").addEventListener("click", fecharModalCodigo);
-  $("btn-codigo-cancelar").addEventListener("click", fecharModalCodigo);
-  $("btn-codigo-add").addEventListener("click", anexarCodigoDoModal);
-  $("modal-codigo").addEventListener("click", (evento) => {
-    if (evento.target === $("modal-codigo")) fecharModalCodigo();
-  });
+  for (const id of ["anexos", "studio-anexos"]) {
+    $(id).addEventListener("click", (evento) => {
+      const botao = evento.target.closest("[data-remover-anexo]");
+      if (!botao) return;
+      estado.anexos = estado.anexos.filter((anexo) => String(anexo.id) !== String(botao.dataset.removerAnexo));
+      renderAnexos();
+      atualizarBotaoEnviar();
+      atualizarStudioEnviar();
+    });
+  }
 
   $("btn-canvas-fechar").addEventListener("click", fecharCanvas);
   $("btn-canvas-usar").addEventListener("click", usarCanvasNoChat);
@@ -5296,7 +5675,7 @@ function ligarEventos() {
     $("studio-attach-menu").hidden = true;
     $("studio-anexar").setAttribute("aria-expanded", "false");
     if (acao === "arquivo") $("input-arquivo").click();
-    else if (acao === "codigo") abrirModalCodigo();
+    else if (acao === "codigo") abrirCriadorCodigo();
     else if (acao === "canvas") abrirCanvas("");
   });
 
@@ -5348,8 +5727,22 @@ function ligarEventos() {
       responderFlashcard(opcaoFlash);
       return;
     }
-    if (evento.target.closest('[data-flash-acao="reiniciar"]')) {
+    const revelarFlashcard = evento.target.closest("[data-flash-revelar]");
+    if (revelarFlashcard) {
+      const resposta = revelarFlashcard.closest(".flash-card")?.querySelector("[data-flash-resposta]");
+      if (!resposta) return;
+      resposta.hidden = !resposta.hidden;
+      revelarFlashcard.textContent = resposta.hidden ? "Mostrar resposta" : "Ocultar resposta";
+      revelarFlashcard.setAttribute("aria-expanded", String(!resposta.hidden));
+      return;
+    }
+    const acaoFlash = evento.target.closest("[data-flash-acao]")?.dataset.flashAcao;
+    if (acaoFlash === "reiniciar") {
       reiniciarFlashcards();
+      return;
+    }
+    if (["quiz-anterior", "quiz-proximo", "rever"].includes(acaoFlash)) {
+      navegarQuizEstudio(acaoFlash);
       return;
     }
     const acao = evento.target.closest("[data-studio-acao]")?.dataset.studioAcao;
@@ -5364,11 +5757,30 @@ function ligarEventos() {
       return;
     }
     if (acao === "abrir-imagem") {
-      if (estado.estudioUltimo?.url) window.open(estado.estudioUltimo.url, "_blank", "noopener");
+      const url = estado.estudioUltimo?.url;
+      if (/^data:image\//i.test(url || "")) {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "willian-imagem-gerada.png";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } else if (url) {
+        window.open(url, "_blank", "noopener");
+      }
       return;
     }
     if (acao === "copiar") {
       copiarTexto(estado.estudioUltimo?.texto || $("studio-saida")?.textContent || "");
+      return;
+    }
+    if (acao === "copiar-codigo") {
+      copiarTexto(extrairCodigoEstudio(estado.estudioUltimo?.texto || $("studio-saida")?.textContent || ""));
+      return;
+    }
+    if (acao === "abrir-email") {
+      const { assunto, corpo } = partesEmailEstudio(estado.estudioUltimo?.texto || "");
+      window.location.href = `mailto:?subject=${encodeURIComponent(assunto)}&body=${encodeURIComponent(corpo)}`;
       return;
     }
     if (acao === "canvas") {
@@ -5378,8 +5790,11 @@ function ligarEventos() {
     if (acao === "regenerar") {
       const ultimo = estado.estudioUltimo;
       if (ultimo?.prompt) {
+        estado.anexos = (ultimo.anexos || []).map((anexo) => ({ ...anexo }));
+        renderAnexos();
         $("studio-input").value = ultimo.prompt;
         ajustarAlturaStudio();
+        atualizarStudioEnviar();
         executarEstudioGeral();
       }
     }
@@ -5407,13 +5822,23 @@ function ligarEventos() {
     }
   });
 
+  $("chat-mode-suggestions").addEventListener("click", (evento) => {
+    const modo = evento.target.closest("[data-view]");
+    if (modo) {
+      if (modo.dataset.view === "chat") desativarModoEstudioNoChat();
+      mudarView(modo.dataset.view);
+      return;
+    }
+    const ferramenta = evento.target.closest("[data-estudio-tool]");
+    if (!ferramenta) return;
+    estado.estudioTool = ferramenta.dataset.estudioTool;
+    mudarView("estudio");
+    $("studio-input").focus();
+  });
+
   $("sidebar-nav").addEventListener("click", (evento) => {
     const botao = evento.target.closest("button");
     if (!botao) return;
-    if (botao.dataset.estudioAtalho) {
-      ativarModoEstudioNoChat(botao.dataset.estudioAtalho);
-      return;
-    }
     if (botao.dataset.view) {
       if (botao.dataset.view === "chat") desativarModoEstudioNoChat();
       mudarView(botao.dataset.view);
@@ -5513,7 +5938,6 @@ function ligarEventos() {
       $("btn-anexar").setAttribute("aria-expanded", "false");
       fecharSidebarMobile();
       if (!$("canvas-panel").hidden) fecharCanvas();
-      if (!$("modal-codigo").hidden) fecharModalCodigo();
       if (!$("voice-overlay").hidden) fecharVoz();
       if (!$("agro-ferramenta").hidden) fecharFerramenta();
     }

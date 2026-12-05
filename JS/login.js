@@ -5,7 +5,7 @@
 
 let firebase = null;
 try {
-  firebase = await import("/APIS/Firebase/FirebaseClient.js");
+  firebase = await import("../APIS/Firebase/FirebaseClient.js");
 } catch (erro) {
   console.warn("[WillIAn] Firebase indisponível:", erro?.message || erro);
 }
@@ -29,11 +29,7 @@ const el = {
   inputSenha: $("input-senha"),
   btnEmail: $("btn-email"),
   btnModoCadastro: $("btn-modo-cadastro"),
-  btnLocal: $("btn-local"),
-  quoteTexto: $("quote-texto"),
-  quoteAutor: $("quote-autor"),
-  quoteDots: $("quote-dots"),
-  btnQuoteProxima: $("btn-quote-proxima")
+  btnLocal: $("btn-local")
 };
 
 const ICONE_SOL = "M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M18.4 5.6l1.4-1.4M4.2 19.8l1.4-1.4";
@@ -247,45 +243,3 @@ try {
 } catch {
   /* Firebase indisponível: modo local continua disponível */
 }
-
-/* --------------------- Frases filosóficas ----------------- */
-
-const FRASES = [
-  { texto: "Só sei que nada sei.", autor: "Sócrates" },
-  { texto: "A vida não examinada não vale a pena ser vivida.", autor: "Sócrates, na Apologia de Platão" },
-  { texto: "Penso, logo existo.", autor: "René Descartes" },
-  { texto: "Sapere aude: ousa servir-te do teu próprio entendimento.", autor: "Horácio, citado por Immanuel Kant" },
-  { texto: "O essencial é invisível aos olhos.", autor: "Antoine de Saint-Exupéry" },
-  { texto: "Tudo vale a pena se a alma não é pequena.", autor: "Fernando Pessoa" },
-  { texto: "A educação é a arma mais poderosa que você pode usar para mudar o mundo.", autor: "Nelson Mandela" },
-  { texto: "A imaginação é mais importante que o conhecimento.", autor: "Albert Einstein" },
-  { texto: "Nós somos o que fazemos repetidamente. A excelência, então, não é um ato, mas um hábito.", autor: "Will Durant" }
-];
-
-let indiceFrase = 0;
-let timerFrases = null;
-
-function renderFrase(indice) {
-  indiceFrase = ((indice % FRASES.length) + FRASES.length) % FRASES.length;
-  const frase = FRASES[indiceFrase];
-  el.quoteTexto.textContent = frase.texto;
-  el.quoteAutor.textContent = frase.autor;
-  Array.from(el.quoteDots.children).forEach((ponto, i) => {
-    ponto.classList.toggle("ativa", i === indiceFrase);
-  });
-}
-
-function montarPontosFrase() {
-  el.quoteDots.innerHTML = FRASES.map(() => "<span></span>").join("");
-  renderFrase(0);
-}
-
-function proximaFrase() {
-  renderFrase(indiceFrase + 1);
-  clearInterval(timerFrases);
-  timerFrases = setInterval(proximaFrase, 14000);
-}
-
-montarPontosFrase();
-el.btnQuoteProxima.addEventListener("click", proximaFrase);
-timerFrases = setInterval(proximaFrase, 14000);

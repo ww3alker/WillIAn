@@ -88,6 +88,13 @@
     <symbol id="i-logo-xai" viewBox="0 0 24 24">
       <path fill="currentColor" stroke="none" d="M3.2 3h3.6l5.2 7.3L17.2 3h3.6l-7 9.6L21 21h-3.6l-5.4-7.6L6.6 21H3l7.2-9.8L3.2 3z"/>
     </symbol>
+    <symbol id="i-imagem" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/></symbol>
+    <symbol id="i-tradutor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18M7 7h7M10.5 5v2M8 9c1 2 2.5 3.5 5 4.5M11 11l-3 3"/></symbol>
+    <symbol id="i-resumo" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h5M8 12h8M8 16h8"/></symbol>
+    <symbol id="i-email" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></symbol>
+    <symbol id="i-flashcards" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M8 8h8M8 12h5M8 16h3M3 7v13a2 2 0 0 0 2 2h11"/></symbol>
+    <symbol id="i-quiz" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h1M12 8h4M8 12h1M12 12h4M8 16h1M12 16h4"/></symbol>
+    <symbol id="i-gramatica" viewBox="0 0 24 24"><path d="m3 20 6-16 6 16M5.5 14h7M14 16l2.5 2.5L21 14"/></symbol>
   </svg>
 
   <div class="app" id="app">
@@ -116,94 +123,6 @@
           <svg class="ico"><use href="#i-pasta" /></svg>
           <span>Biblioteca</span>
         </button>
-
-        <details class="sidebar-dropdown">
-          <summary class="nav-item sidebar-dropdown-btn" title="Modos" aria-label="Modos">
-            <svg class="ico"><use href="#i-chat" /></svg>
-            <span>Modos</span>
-            <svg class="ico chevron"><use href="#i-chevron" /></svg>
-          </summary>
-          <div class="sidebar-dropdown-list">
-            <button type="button" class="nav-item" data-view="chat" title="Chat">
-              <svg class="ico"><use href="#i-chat" /></svg>
-              <span>Chat</span>
-            </button>
-            <button type="button" class="nav-item" data-view="sports" title="VarzIA">
-              <svg class="ico"><use href="#i-trofeu" /></svg>
-              <span>VarzIA</span>
-            </button>
-            <button type="button" class="nav-item" data-view="agro" title="Agro">
-              <svg class="ico"><use href="#i-folha" /></svg>
-              <span>Agro</span>
-            </button>
-            <button type="button" class="nav-item" data-view="estudos" title="Estudos">
-              <svg class="ico"><use href="#i-livro" /></svg>
-              <span>Estudos</span>
-            </button>
-            <button type="button" class="nav-item" data-view="notas" title="Notas">
-              <svg class="ico"><use href="#i-canvas" /></svg>
-              <span>Notas</span>
-            </button>
-            <button type="button" class="nav-item" data-view="pomodoro" title="Pomodoro">
-              <svg class="ico"><use href="#i-onda" /></svg>
-              <span>Pomodoro</span>
-            </button>
-            <button type="button" class="nav-item" data-view="financas" title="Finanças">
-              <svg class="ico"><use href="#i-porcento" /></svg>
-              <span>Finanças</span>
-            </button>
-          </div>
-        </details>
-
-        <details class="sidebar-dropdown">
-          <summary class="nav-item sidebar-dropdown-btn" title="Estúdio IA" aria-label="Estúdio IA">
-            <svg class="ico"><use href="#i-spark" /></svg>
-            <span>Estúdio IA</span>
-            <svg class="ico chevron"><use href="#i-chevron" /></svg>
-          </summary>
-          <div class="sidebar-dropdown-list">
-            <button type="button" class="nav-item" data-estudio-atalho="imagens" title="Imagens">
-              <svg class="ico"><use href="#i-canvas" /></svg>
-              <span>Imagens</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="codigo" title="Código">
-              <svg class="ico"><use href="#i-codigo" /></svg>
-              <span>Código</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="tradutor" title="Tradutor">
-              <svg class="ico"><use href="#i-externo" /></svg>
-              <span>Tradutor</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="reescritor" title="Reescritor">
-              <svg class="ico"><use href="#i-nova" /></svg>
-              <span>Reescritor</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="resumidor" title="Resumidor">
-              <svg class="ico"><use href="#i-livro" /></svg>
-              <span>Resumidor</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="email" title="E-mail">
-              <svg class="ico"><use href="#i-chat" /></svg>
-              <span>E-mail</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="flashcards" title="Flashcards">
-              <svg class="ico"><use href="#i-spark" /></svg>
-              <span>Flashcards</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="quiz" title="Quiz">
-              <svg class="ico"><use href="#i-livro" /></svg>
-              <span>Quiz</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="gramatica" title="Gramática">
-              <svg class="ico"><use href="#i-nova" /></svg>
-              <span>Gramática</span>
-            </button>
-            <button type="button" class="nav-item" data-estudio-atalho="shopping" title="E-commerce / Shopping">
-              <svg class="ico"><use href="#i-busca" /></svg>
-              <span>Shopping</span>
-            </button>
-          </div>
-        </details>
       </nav>
 
       <div class="history">
@@ -249,8 +168,48 @@
       <div class="content" id="content">
         <!-- ---------- Chat ---------- -->
         <section class="view view-chat" id="view-chat">
-          <div class="welcome">
-            <div class="welcome-mark"><img src="/ASSETS/WILLIAN-logo.png" alt="" /></div>
+          <div class="chat-home">
+            <div class="chat-home-head">
+              <p class="chat-greeting">Olá, <span id="chat-user-name">Visitante</span></p>
+              <h1>Como posso ajudar hoje?</h1>
+              <p>Escolha um modo ou uma ferramenta para começar.</p>
+            </div>
+            <p class="chat-section-label">Modos e Estúdio IA</p>
+            <div class="chat-mode-grid" id="chat-mode-suggestions" role="region" aria-label="Modos e ferramentas do Estúdio IA" aria-roledescription="carrossel">
+              <div class="suggestion-carousel-track">
+                <div class="suggestion-carousel-group" id="home-suggestion-group">
+                  <button type="button" class="chat-mode-card" data-view="chat">
+                    <span class="chat-mode-icon"><svg class="ico"><use href="#i-chat" /></svg></span>
+                    <span><strong>Chat</strong><small>Converse, tire dúvidas e crie ideias.</small></span>
+                  </button>
+                  <button type="button" class="chat-mode-card" data-view="sports">
+                    <span class="chat-mode-icon"><svg class="ico"><use href="#i-trofeu" /></svg></span>
+                    <span><strong>VarzIA</strong><small>Jogos, resultados e análise esportiva.</small></span>
+                  </button>
+                  <button type="button" class="chat-mode-card" data-view="agro">
+                    <span class="chat-mode-icon"><svg class="ico"><use href="#i-folha" /></svg></span>
+                    <span><strong>Agro</strong><small>Clima, solo e informações para o campo.</small></span>
+                  </button>
+                  <button type="button" class="chat-mode-card" data-view="estudos">
+                    <span class="chat-mode-icon"><svg class="ico"><use href="#i-livro" /></svg></span>
+                    <span><strong>Estudos</strong><small>Matérias, resumos e planos de estudo.</small></span>
+                  </button>
+                  <button type="button" class="chat-mode-card" data-view="notas">
+                    <span class="chat-mode-icon"><svg class="ico"><use href="#i-canvas" /></svg></span>
+                    <span><strong>Notas</strong><small>Organize anotações e ideias.</small></span>
+                  </button>
+                  <button type="button" class="chat-mode-card" data-view="pomodoro">
+                    <span class="chat-mode-icon"><svg class="ico"><use href="#i-onda" /></svg></span>
+                    <span><strong>Pomodoro</strong><small>Concentre-se em sessões de trabalho.</small></span>
+                  </button>
+                  <button type="button" class="chat-mode-card" data-view="financas">
+                    <span class="chat-mode-icon"><svg class="ico"><use href="#i-porcento" /></svg></span>
+                    <span><strong>Finanças</strong><small>Acompanhe seu orçamento e despesas.</small></span>
+                  </button>
+                  <div class="studio-tools-grid" id="studio-tools-grid" aria-label="Ferramentas do Estúdio IA"></div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -624,16 +583,26 @@
         <!-- ---------- Estúdio IA (estilo Gemini) ---------- -->
         <section class="view view-studio" id="view-estudio" hidden>
           <div class="studio-shell">
-            <div class="studio-hero">
-              <span class="studio-badge" aria-hidden="true">
+            <header class="studio-hero">
+              <p class="studio-greeting">Olá, <span id="studio-user-name">Visitante</span></p>
+              <h1 id="studio-titulo">O que você quer produzir hoje?</h1>
+              <p id="studio-subtitulo">Escolha uma ferramenta ou comece com uma sugestão.</p>
+              <span class="studio-current-mode" id="studio-current-mode">
                 <svg class="ico"><use id="studio-badge-uso" href="#i-canvas" /></svg>
+                <span>Imagens</span>
               </span>
-              <h1 id="studio-titulo">Criar imagens</h1>
-              <p id="studio-subtitulo">Use um modelo ou descreva uma ideia na conversa.</p>
+            </header>
+
+            <div class="studio-prompts">
+              <p class="studio-prompts-title">Ideias para começar</p>
+              <div class="studio-gallery" id="studio-gallery" aria-label="Sugestões"></div>
             </div>
 
+            <div class="studio-result" id="studio-result" hidden></div>
+
             <div class="studio-composer">
-              <textarea id="studio-input" rows="1" placeholder="Descreva sua imagem" aria-label="Prompt do estúdio"></textarea>
+              <div class="composer-anexos" id="studio-anexos" hidden></div>
+              <textarea id="studio-input" rows="1" placeholder="Descreva sua imagem" aria-label="O que você quer produzir?"></textarea>
 
               <div class="studio-toolbar">
                 <div class="studio-toolbar-left">
@@ -673,7 +642,7 @@
                 </button>
                 <button type="button" data-studio-acao="codigo" role="menuitem">
                   <svg class="ico"><use href="#i-codigo" /></svg>
-                  <span>Adicionar código<small>Colar um trecho com linguagem</small></span>
+                  <span>Criar código<small>Abra a ferramenta de código do Estúdio IA</small></span>
                 </button>
                 <button type="button" data-studio-acao="canvas" role="menuitem">
                   <svg class="ico"><use href="#i-canvas" /></svg>
@@ -682,10 +651,7 @@
               </div>
             </div>
 
-            <div class="studio-result" id="studio-result" hidden></div>
-
-            <div class="studio-gallery" id="studio-gallery" aria-label="Exemplos"></div>
-            <p class="studio-hint">Enter gera · Shift + Enter quebra linha</p>
+            <p class="studio-hint" id="studio-hint">Enter gera · Shift + Enter quebra linha</p>
           </div>
         </section>
 
@@ -808,11 +774,11 @@
                 <div class="attach-menu" id="menu-anexos" role="menu" hidden>
                   <button type="button" data-acao="arquivo" role="menuitem">
                     <svg class="ico"><use href="#i-clipe" /></svg>
-                    <span>Arquivo ou imagem<small>Texto, código, planilha ou foto</small></span>
+                    <span>Anexar arquivos<small>Inclua documentos, código ou imagens</small></span>
                   </button>
                   <button type="button" data-acao="codigo" role="menuitem">
                     <svg class="ico"><use href="#i-codigo" /></svg>
-                    <span>Adicionar código<small>Colar um trecho com linguagem</small></span>
+                    <span>Criar código<small>Descreva e gere código no Estúdio IA</small></span>
                   </button>
                   <button type="button" data-acao="canvas" role="menuitem">
                     <svg class="ico"><use href="#i-canvas" /></svg>
@@ -1096,32 +1062,6 @@
         </button>
       </div>
     </footer>
-  </div>
-
-  <!-- ================= Modal: adicionar código ================= -->
-  <div class="modal" id="modal-codigo" role="dialog" aria-modal="true" aria-labelledby="titulo-codigo" hidden>
-    <div class="modal-card">
-      <header class="modal-head">
-        <h2 id="titulo-codigo">Adicionar código</h2>
-        <button type="button" class="icon-btn ghost" id="btn-codigo-fechar" aria-label="Fechar">
-          <svg class="ico"><use href="#i-x" /></svg>
-        </button>
-      </header>
-      <div class="modal-body">
-        <label>
-          Linguagem
-          <input type="text" id="codigo-lang" value="javascript" placeholder="javascript, python, html…" />
-        </label>
-        <label>
-          Código
-          <textarea id="codigo-texto" placeholder="Cole ou escreva o código que deseja anexar…"></textarea>
-        </label>
-      </div>
-      <footer class="modal-foot">
-        <button type="button" class="ghost-btn" id="btn-codigo-cancelar">Cancelar</button>
-        <button type="button" class="primary-btn" id="btn-codigo-add">Anexar código</button>
-      </footer>
-    </div>
   </div>
 
   <!-- ================= Canvas ================= -->
