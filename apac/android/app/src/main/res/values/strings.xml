@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">WillIAn</string>
-    <string name="title_activity_main">WillIAn</string>
-    <string name="package_name">com.w3labs.willian</string>
-    <string name="custom_url_scheme">com.w3labs.willian</string>
-</resources>

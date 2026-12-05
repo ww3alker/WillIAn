@@ -36,6 +36,9 @@ const estado = {
   conversaAtualId: null,
   modelos: [],
   modelo: localStorage.getItem("willian_modelo") || "gpt-5.4:free",
+  nivelPensamento: ["baixo", "medio", "alto"].includes(localStorage.getItem("willian_nivel_pensamento"))
+    ? localStorage.getItem("willian_nivel_pensamento")
+    : "medio",
   modeloImagem: localStorage.getItem("willian_modelo_imagem") || "agnes-image-2.5-flash:free",
   defaultModel: "",
   gerando: false,
@@ -420,6 +423,45 @@ function faviconUrl(dominio) {
   return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(dominio)}&sz=64`;
 }
 
+const FRASES_PESQUISA_WEB = [
+  "Entendendo sua pergunta",
+  "Buscando fontes confiáveis",
+  "Lendo páginas relevantes",
+  "Comparando informações",
+  "Conferindo datas e detalhes",
+  "Preparando a síntese e as fontes"
+];
+let intervaloPesquisaWeb = null;
+
+function pararAnimacaoPesquisaWeb() {
+  if (intervaloPesquisaWeb) clearInterval(intervaloPesquisaWeb);
+  intervaloPesquisaWeb = null;
+}
+
+function iniciarAnimacaoPesquisaWeb(mensagem, indice) {
+  pararAnimacaoPesquisaWeb();
+  mensagem.frasePesquisaWeb = FRASES_PESQUISA_WEB[0];
+
+  intervaloPesquisaWeb = setInterval(() => {
+    if (!mensagem.pendente || !mensagem.webSearch) {
+      pararAnimacaoPesquisaWeb();
+      return;
+    }
+
+    const indiceAtual = FRASES_PESQUISA_WEB.indexOf(mensagem.frasePesquisaWeb);
+    mensagem.frasePesquisaWeb =
+      FRASES_PESQUISA_WEB[(indiceAtual + 1) % FRASES_PESQUISA_WEB.length];
+    const texto = document.querySelector(
+      `#feed-inner .msg-ai[data-idx="${indice}"] .web-searching-text`
+    );
+    if (!texto) return;
+    texto.classList.remove("web-searching-text-atualizando");
+    void texto.offsetWidth;
+    texto.textContent = mensagem.frasePesquisaWeb;
+    texto.classList.add("web-searching-text-atualizando");
+  }, 2400);
+}
+
 function renderizarPilulaPesquisando(mensagem) {
   const fontes = Array.isArray(mensagem.fontes) ? mensagem.fontes.filter((f) => f && f.dominio) : [];
   const icones = fontes.length
@@ -436,9 +478,10 @@ function renderizarPilulaPesquisando(mensagem) {
        <span class="web-pill-ico web-pill-placeholder" style="--idx:1"></span>
        <span class="web-pill-ico web-pill-placeholder" style="--idx:2"></span>`;
 
-  return `<div class="web-searching-pill" role="status" aria-live="polite">
+  return `<div class="web-searching-pill" role="status" aria-live="polite" aria-atomic="true">
     <span class="web-searching-inner">
-      <span class="web-searching-text">Pesquisando</span>
+      <span class="web-searching-spinner" aria-hidden="true"></span>
+      <span class="web-searching-text">${escaparHtml(mensagem.frasePesquisaWeb || FRASES_PESQUISA_WEB[0])}</span>
       <span class="web-searching-icons">${icones}</span>
     </span>
   </div>`;
@@ -480,7 +523,7 @@ function renderizarResultadosWeb(mensagem) {
   return `<div class="web-grounding">
     ${
       fontes.length
-        ? `<div class="web-results-header">Resultados rápidos da Web:</div>
+        ? `<div class="web-results-header">Fontes consultadas na pesquisa profunda:</div>
            <div class="web-cards-row">${fontes
              .slice(0, 8)
              .map((f) => {
@@ -909,19 +952,20 @@ async function enviarChatLegado(prompt, historico, onChunk, signal, opcoes = {})
       if (!limpa.startsWith("data:")) continue;
       const payload = limpa.slice(5).trim();
       if (!payload || payload === "[DONE]") continue;
+      let evento;
       try {
-        const evento = JSON.parse(payload);
-        if (evento.error) throw new Error(evento.error);
-        if (evento.modelo) modelo = evento.modelo;
-        if (evento.provedor) provedor = evento.provedor;
-        if (Array.isArray(evento.fontes)) fontes = evento.fontes;
-        if (Array.isArray(evento.buscasWeb)) buscasWeb = evento.buscasWeb;
-        if (evento.delta) {
-          texto += evento.delta;
-          onChunk(evento.delta, texto, { modelo, provedor });
-        }
+        evento = JSON.parse(payload);
       } catch {
-        /* fragmento parcial */
+        continue;
+      }
+      if (evento.error) throw new Error(evento.error);
+      if (evento.modelo) modelo = evento.modelo;
+      if (evento.provedor) provedor = evento.provedor;
+      if (Array.isArray(evento.fontes)) fontes = evento.fontes;
+      if (Array.isArray(evento.buscasWeb)) buscasWeb = evento.buscasWeb;
+      if (evento.delta) {
+        texto += evento.delta;
+        onChunk(evento.delta, texto, { modelo, provedor });
       }
     }
   }
@@ -1002,6 +1046,7 @@ async function enviarMensagem(textoForcado) {
   salvarConversas();
   renderHistorico();
   renderFeed(true);
+  if (usarWebSearch) iniciarAnimacaoPesquisaWeb(bolha, indiceBolha);
   atualizarVisibilidade();
   persistirMensagem(
     conversa,
@@ -1023,6 +1068,7 @@ async function enviarMensagem(textoForcado) {
       if (proximoTexto) {
         bolha.pendente = "";
         bolha.text = proximoTexto;
+        pararAnimacaoPesquisaWeb();
       }
       ultimoFrameBolha = 0;
       atualizarBolhaStreaming(indiceBolha);
@@ -1030,7 +1076,8 @@ async function enviarMensagem(textoForcado) {
     const opcoes = {
       systemInstruction,
       signal: estado.abort.signal,
-      reasoningLevel: "Alto",
+      reasoningLevel: { baixo: "Baixo", medio: "Médio", alto: "Alto" }[estado.nivelPensamento],
+      pensamentoProfundo: { ativo: true, nivel: estado.nivelPensamento },
       webSearch: usarWebSearch,
       attachments: anexosMensagem
         .filter((anexo) => anexo.tipo === "imagem" && anexo.dataUrl)
@@ -1063,6 +1110,8 @@ async function enviarMensagem(textoForcado) {
       bolha.text = `Não foi possível gerar a resposta. ${erro?.message || "Tente novamente."}`;
     }
   } finally {
+    pararAnimacaoPesquisaWeb();
+    delete bolha.frasePesquisaWeb;
     estado.gerando = false;
     estado.abort = null;
     conversa.atualizadoEm = Date.now();
@@ -1094,6 +1143,23 @@ function atualizarBotaoEnviar() {
 
 function nomeModelo(id) {
   return estado.modelos.find((m) => m.id === id)?.nome || id;
+}
+
+function logoModelo(id) {
+  const modelo = String(id || "").toLowerCase();
+  if (modelo === "auto") return "/ASSETS/logos/unorouter.svg";
+  if (modelo.includes("gemma")) return "/ASSETS/logos/google-g.svg";
+  if (modelo.includes("gpt") || /(^|[-/])o[134](?:[-.]|$)/.test(modelo)) return "/ASSETS/logos/openai.svg";
+  if (modelo.includes("gemini") || modelo.includes("google")) return "/ASSETS/logos/google-g.svg";
+  if (modelo.includes("deepseek")) return "/ASSETS/logos/deepseek.svg";
+  if (modelo.includes("claude") || modelo.includes("anthropic")) return "/ASSETS/logos/anthropic.svg";
+  if (modelo.includes("llama") || modelo.includes("meta")) return "/ASSETS/logos/meta.svg";
+  if (modelo.includes("grok") || modelo.includes("xai")) return "/ASSETS/logos/x.svg";
+  if (modelo.includes("qwen")) return "/ASSETS/logos/qwen.svg";
+  if (modelo.includes("mistral")) return "/ASSETS/logos/mistral.svg";
+  if (modelo.includes("nvidia") || modelo.includes("nemotron")) return "/ASSETS/logos/nvidia.svg";
+  if (modelo.includes("perplexity")) return "/ASSETS/logos/perplexity.svg";
+  return "/ASSETS/logos/unorouter.svg";
 }
 
 const MODELOS_IMAGEM_FALLBACK = [
@@ -1145,36 +1211,24 @@ function menuModelosImagemHtml() {
 }
 
 function menuModelosHtml() {
-  const grupos = new Map();
-  for (const modelo of estado.modelos) {
-    const grupo = modelo.subProvedor || "Modelos";
-    if (!grupos.has(grupo)) grupos.set(grupo, []);
-    grupos.get(grupo).push(modelo);
-  }
-
-  let html = "";
-  for (const [grupo, modelos] of grupos) {
-    html += `<div class="model-group">${escaparHtml(grupo)}</div>`;
-    html += modelos
-      .map(
-        (m) => `<button type="button" class="model-option ${m.id === estado.modelo ? "selected" : ""}" data-modelo="${escaparHtml(m.id)}">
+  return estado.modelos
+    .map(
+      (modelo) => `<button type="button" class="model-option ${modelo.id === estado.modelo ? "selected" : ""}" data-model="${escaparHtml(modelo.id)}" data-modelo="${escaparHtml(modelo.id)}" data-label="${escaparHtml(modelo.nome)}">
           <span class="mo-info">
-            <span class="mo-name">${escaparHtml(m.nome)}</span>
-            <span class="mo-desc">${escaparHtml(m.descricao || m.provedor || "")}</span>
+            <span class="mo-name">${escaparHtml(modelo.nome)}</span>
+            <span class="mo-desc">${escaparHtml(modelo.descricao || modelo.provedor || "")}</span>
           </span>
-          <span class="mo-ctx">${escaparHtml(m.contexto || "")}</span>
+          <span class="mo-ctx">${escaparHtml(modelo.contexto || "")}</span>
         </button>`
-      )
-      .join("");
-  }
-
-  return html || `<div class="model-group">Nenhum modelo disponível</div>`;
+    )
+    .join("") || `<div class="model-group">Nenhum modelo disponível</div>`;
 }
 
 function renderMenuModelos() {
   const menu = $("menu-modelos");
   menu.innerHTML = menuModelosHtml();
   $("modelo-atual").textContent = nomeModelo(estado.modelo);
+  $("modelo-atual-logo").src = logoModelo(estado.modelo);
   renderStudioModelos();
 
   const select = $("select-modelo-settings");
@@ -1202,6 +1256,32 @@ function limparPosicaoMenu(menu) {
   menu.style.zIndex = "";
 }
 
+function fecharSubmenuRaciocinio(menu) {
+  menu?.querySelectorAll("[data-reasoning-toggle]").forEach((botao) => {
+    botao.setAttribute("aria-expanded", "false");
+    botao.nextElementSibling.hidden = true;
+    botao.closest(".reasoning-control").classList.remove("open");
+  });
+}
+
+function obterBlocoDeContencaoFixa(elemento) {
+  for (let ancestral = elemento.parentElement; ancestral; ancestral = ancestral.parentElement) {
+    const estilo = window.getComputedStyle(ancestral);
+    if (
+      (estilo.containerType && estilo.containerType !== "normal") ||
+      estilo.transform !== "none" ||
+      estilo.perspective !== "none" ||
+      estilo.filter !== "none" ||
+      estilo.backdropFilter !== "none" ||
+      /layout|paint|strict|content/.test(estilo.contain) ||
+      /transform|filter|perspective/.test(estilo.willChange)
+    ) {
+      return ancestral;
+    }
+  }
+  return null;
+}
+
 function ajustarMenuNaViewport(menu, âncora, { preferirCima = true } = {}) {
   if (!menu || menu.hidden || !âncora) return;
   limparPosicaoMenu(menu);
@@ -1210,7 +1290,12 @@ function ajustarMenuNaViewport(menu, âncora, { preferirCima = true } = {}) {
   const rectÂncora = âncora.getBoundingClientRect();
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const larguraIdeal = Math.min(340, vw - margem * 2);
+  const blocoDeContencao = obterBlocoDeContencaoFixa(menu);
+  const rectBloco = blocoDeContencao?.getBoundingClientRect();
+  const origemX = rectBloco ? rectBloco.left + blocoDeContencao.clientLeft : 0;
+  const origemY = rectBloco ? rectBloco.top + blocoDeContencao.clientTop : 0;
+  const limiteInferior = rectBloco ? origemY + blocoDeContencao.clientHeight : vh;
+  const larguraIdeal = Math.min(620, vw - margem * 2);
 
   menu.style.position = "fixed";
   menu.style.zIndex = "80";
@@ -1231,18 +1316,18 @@ function ajustarMenuNaViewport(menu, âncora, { preferirCima = true } = {}) {
 
   let left = rectÂncora.right - larguraIdeal;
   left = Math.min(Math.max(margem, left), vw - larguraIdeal - margem);
-  menu.style.left = `${Math.round(left)}px`;
+  menu.style.left = `${Math.round(left - origemX)}px`;
 
   if (abrirCima) {
     const maxH = Math.max(140, Math.min(alturaNatural, espaçoCima));
     menu.style.maxHeight = `${maxH}px`;
     menu.style.top = "auto";
-    menu.style.bottom = `${Math.round(vh - rectÂncora.top + 8)}px`;
+    menu.style.bottom = `${Math.round(limiteInferior - rectÂncora.top + 8)}px`;
   } else {
     const maxH = Math.max(140, Math.min(alturaNatural, espaçoBaixo));
     menu.style.maxHeight = `${maxH}px`;
     menu.style.bottom = "auto";
-    menu.style.top = `${Math.round(rectÂncora.bottom + 8)}px`;
+    menu.style.top = `${Math.round(rectÂncora.bottom + 8 - origemY)}px`;
   }
 }
 
@@ -1252,6 +1337,7 @@ function selecionarModelo(id, tipo = "chat") {
     localStorage.setItem("willian_modelo_imagem", id);
     const menuStudio = $("studio-modelo-menu");
     if (menuStudio) {
+      fecharSubmenuRaciocinio(menuStudio);
       menuStudio.hidden = true;
       limparPosicaoMenu(menuStudio);
     }
@@ -1264,11 +1350,13 @@ function selecionarModelo(id, tipo = "chat") {
   $("modelo-atual").textContent = nomeModelo(id);
   const menuStudio = $("studio-modelo-menu");
   if (menuStudio) {
+    fecharSubmenuRaciocinio(menuStudio);
     menuStudio.hidden = true;
     limparPosicaoMenu(menuStudio);
   }
   $("studio-modelo-btn")?.setAttribute("aria-expanded", "false");
   const menuChat = $("menu-modelos");
+  fecharSubmenuRaciocinio(menuChat);
   menuChat.hidden = true;
   limparPosicaoMenu(menuChat);
   $("btn-modelo").setAttribute("aria-expanded", "false");
@@ -4002,10 +4090,12 @@ function renderStudioModelos() {
     }
     menu.innerHTML = menuModelosImagemHtml();
     nome.textContent = nomeModeloImagem(estado.modeloImagem);
+    $("studio-modelo-logo").src = "/ASSETS/logos/unorouter.svg";
     return;
   }
   menu.innerHTML = menuModelosHtml();
   nome.textContent = nomeModelo(estado.modelo);
+  $("studio-modelo-logo").src = logoModelo(estado.modelo);
 }
 
 function ajustarAlturaStudio() {
@@ -4743,6 +4833,7 @@ function ligarEventos() {
     if (abrir) {
       requestAnimationFrame(() => ajustarMenuNaViewport(menu, $("btn-modelo"), { preferirCima: true }));
     } else {
+      fecharSubmenuRaciocinio(menu);
       limparPosicaoMenu(menu);
     }
   });
@@ -4752,17 +4843,49 @@ function ligarEventos() {
     if (opcao) selecionarModelo(opcao.dataset.modelo);
   });
 
+  document.addEventListener("click", (evento) => {
+    const menu = evento.target.closest(".model-menu");
+    const alternador = evento.target.closest("[data-reasoning-toggle]");
+    if (menu && alternador) {
+      const submenu = alternador.nextElementSibling;
+      submenu.hidden = !submenu.hidden;
+      alternador.setAttribute("aria-expanded", String(!submenu.hidden));
+      alternador.closest(".reasoning-control").classList.toggle("open", !submenu.hidden);
+      return;
+    }
+
+    const nivel = evento.target.closest("[data-reasoning-level]");
+    if (!menu || !nivel) return;
+    estado.nivelPensamento = nivel.dataset.reasoningLevel;
+    localStorage.setItem("willian_nivel_pensamento", estado.nivelPensamento);
+    document.querySelectorAll("[data-reasoning-level]").forEach((opcao) => {
+      const selecionado = opcao.dataset.reasoningLevel === estado.nivelPensamento;
+      opcao.classList.toggle("selected", selecionado);
+      opcao.setAttribute("aria-checked", String(selecionado));
+    });
+    document.querySelectorAll(".reasoning-current").forEach((rotulo) => {
+      rotulo.textContent = nivel.querySelector("strong")?.textContent || nivel.textContent.trim();
+    });
+    menu.querySelectorAll("[data-reasoning-toggle]").forEach((botao) => {
+      botao.setAttribute("aria-expanded", "false");
+      botao.nextElementSibling.hidden = true;
+      botao.closest(".reasoning-control").classList.remove("open");
+    });
+  });
+
   $("select-modelo-settings").addEventListener("change", (evento) => selecionarModelo(evento.target.value));
 
   document.addEventListener("click", (evento) => {
     if (!evento.target.closest(".model-picker")) {
       const menu = $("menu-modelos");
+      fecharSubmenuRaciocinio(menu);
       menu.hidden = true;
       limparPosicaoMenu(menu);
       $("btn-modelo").setAttribute("aria-expanded", "false");
     }
     if (!evento.target.closest(".studio-model")) {
       const menuStudio = $("studio-modelo-menu");
+      fecharSubmenuRaciocinio(menuStudio);
       menuStudio.hidden = true;
       limparPosicaoMenu(menuStudio);
       $("studio-modelo-btn").setAttribute("aria-expanded", "false");
@@ -5060,7 +5183,7 @@ function ligarEventos() {
     estado.webSearch = !estado.webSearch;
     $("btn-web-search").classList.toggle("ativo", estado.webSearch);
     $("btn-web-search").setAttribute("aria-pressed", String(estado.webSearch));
-    toast(estado.webSearch ? "Pesquisa na Web (Deep Research) ativada." : "Pesquisa na Web desativada.");
+    toast(estado.webSearch ? "Pesquisa profunda na Web ativada." : "Pesquisa na Web desativada.");
   });
 
   $("voz-modos")?.addEventListener("click", (evento) => {
@@ -5271,6 +5394,7 @@ function ligarEventos() {
     if (abrir) {
       requestAnimationFrame(() => ajustarMenuNaViewport(menu, $("studio-modelo-btn"), { preferirCima: false }));
     } else {
+      fecharSubmenuRaciocinio(menu);
       limparPosicaoMenu(menu);
     }
   });
@@ -5371,12 +5495,15 @@ function ligarEventos() {
   document.addEventListener("keydown", (evento) => {
     if (evento.key === "Escape") {
       const menu = $("menu-modelos");
+      fecharSubmenuRaciocinio(menu);
       menu.hidden = true;
+      $("btn-modelo").setAttribute("aria-expanded", "false");
       limparPosicaoMenu(menu);
       $("menu-anexos").hidden = true;
       $("studio-tools-menu").hidden = true;
       $("studio-attach-menu").hidden = true;
       const menuStudio = $("studio-modelo-menu");
+      fecharSubmenuRaciocinio(menuStudio);
       menuStudio.hidden = true;
       limparPosicaoMenu(menuStudio);
       $("studio-modelo-btn")?.setAttribute("aria-expanded", "false");
