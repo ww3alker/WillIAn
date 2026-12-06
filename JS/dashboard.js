@@ -11,6 +11,8 @@ import {
   formatarDataHoraBrasil
 } from "../APIS/ESPN/espnapi.js";
 import { buscarPluviometriaOpenMeteo } from "../APIS/OpenMeteo/openmeteo.js";
+import { simularRendaFixa } from "../APIS/Finance/FinanceCalculator.js";
+import { interpretarExtratoFinanceiro } from "../APIS/Finance/StatementParser.js";
 import { iniciarVozAoVivo, vozDisponivelNoNavegador } from "../JS/gemini-live.js";
 
 let firebase = null;
@@ -67,7 +69,20 @@ const estado = {
   biblioteca: [],
   bibFiltro: "tudo",
   notas: [],
-  pomodoro: { running: false, remaining: 1500, mode: "foco", intervalo: null }
+  notaEditandoId: null,
+  pomodoro: {
+    running: false,
+    remaining: 1500,
+    mode: "foco",
+    intervalo: null,
+    endsAt: null,
+    focusMinutes: 25,
+    breakMinutes: 5,
+    cycles: 0,
+    hydrated: false
+  },
+  financas: { taxas: null, carregando: false, erro: "", taxasUsuario: {} },
+  openFinance: { carregando: false, erro: "" }
 };
 
 const LIGAS = [
@@ -183,8 +198,92 @@ function formatarInline(texto) {
   return s;
 }
 
+function destacarCodigo(code, lang) {
+  const idioma = String(lang || "").toLowerCase();
+  const aliases = {
+    js: "javascript",
+    mjs: "javascript",
+    cjs: "javascript",
+    ts: "javascript",
+    tsx: "javascript",
+    jsx: "javascript",
+    py: "python",
+    sh: "shell",
+    bash: "shell",
+    xml: "html",
+    svg: "html",
+    yml: "yaml",
+  };
+  const linguagem = aliases[idioma] || idioma;
+  const palavras = {
+    javascript: "async await break case catch class const continue debugger default delete do else export extends false finally for from function get if import in instanceof let new null of return set static super switch this throw true try typeof undefined var void while yield",
+    python: "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield",
+    json: "false null true",
+    css: "important",
+    sql: "all alter and as asc begin by case commit create cross delete desc distinct drop else end except exists from full group having in inner insert into is join left like limit not null offset on or order outer right rollback select set table then union update values when where with",
+    shell: "case do done elif else esac fi for function if in then until while",
+    yaml: "false null true",
+  };
+  const tipoComentario = {
+    javascript: "slash",
+    python: "hash",
+    css: "slash",
+    sql: "slash",
+    shell: "hash",
+    yaml: "hash",
+  }[linguagem];
+  const comentario = tipoComentario === "slash"
+    ? String.raw`\/\*[\s\S]*?\*\/|\/\/[^\r\n]*`
+    : tipoComentario === "hash"
+      ? String.raw`#[^\r\n]*`
+      : "";
+  const padraoTag = linguagem === "html" ? String.raw`|<\/?[A-Za-z][^>\r\n]*>` : "";
+  const padraoPalavras = palavras[linguagem]
+    ? `|\\b(?:${palavras[linguagem].split(" ").join("|")})\\b`
+    : "";
+  const padrao = new RegExp(
+    `${comentario ? `(${comentario})|` : ""}("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`(?:\\\\.|[^\`\\\\])*\`|\\b\\d+(?:\\.\\d+)?\\b${padraoPalavras}|[A-Za-z_$][\\w$]*${padraoTag}|\\s+|.)`,
+    "gs"
+  );
+  const tokens = [];
+  let correspondencia;
+
+  while ((correspondencia = padrao.exec(code))) {
+    const texto = correspondencia[0];
+    let classe = "";
+    if (comentario && correspondencia[1]) {
+      classe = "comment";
+    } else if (linguagem === "html" && texto.startsWith("<")) {
+      classe = "tag";
+    } else if (/^(["'`])/.test(texto)) {
+      classe = linguagem === "json" && /^\s*:/.test(code.slice(padrao.lastIndex))
+        ? "property"
+        : "string";
+    } else if (/^\d/.test(texto)) {
+      classe = "number";
+    } else if (palavras[linguagem] && new RegExp(`^(?:${palavras[linguagem].split(" ").join("|")})$`, "i").test(texto)) {
+      classe = "keyword";
+    } else if (/^[A-Za-z_$][\w$]*$/.test(texto) && /^\s*\(/.test(code.slice(padrao.lastIndex))) {
+      classe = "function";
+    } else if (linguagem === "css" && /^[A-Za-z-]+$/.test(texto) && /^\s*:/.test(code.slice(padrao.lastIndex))) {
+      classe = "property";
+    }
+
+    const escapado = escaparHtml(texto);
+    tokens.push(classe ? `<span class="code-token-${classe}">${escapado}</span>` : escapado);
+  }
+  return tokens.join("");
+}
+
 function renderizarBlocoCodigo({ lang, code }) {
-  return `<div class="code-block"><div class="code-head"><span>${escaparHtml(lang || "código")}</span><button type="button" data-codigo="${encodeURIComponent(code)}">Copiar</button></div><pre><code>${escaparHtml(code)}</code></pre></div>`;
+  const linhas = code.split(/\r?\n/);
+  const conteudo = linhas
+    .map(
+      (linha, indice) =>
+        `<span class="code-line"><span class="code-line-number" aria-hidden="true">${indice + 1}</span><span class="code-line-content">${destacarCodigo(linha, lang)}</span></span>`
+    )
+    .join("");
+  return `<div class="code-block"><div class="code-head"><span class="code-language"><i aria-hidden="true"></i>${escaparHtml(lang || "código")}</span><button type="button" data-codigo="${encodeURIComponent(code)}">Copiar</button></div><pre><code>${conteudo}</code></pre></div>`;
 }
 
 function renderizarMarkdown(texto) {
@@ -515,15 +614,15 @@ function renderizarCorpoMensagem(mensagem) {
   return aplicarCitacoesInline(html, mensagem.fontes);
 }
 
-function renderizarResultadosWeb(mensagem) {
+function renderizarResultadosWeb(mensagem, opcoes = {}) {
   const buscasWeb = Array.isArray(mensagem.buscasWeb) ? mensagem.buscasWeb.filter(Boolean) : [];
   const fontes = Array.isArray(mensagem.fontes) ? mensagem.fontes.filter((f) => f && f.url) : [];
   if (mensagem.streaming || (!buscasWeb.length && !fontes.length)) return "";
 
-  return `<div class="web-grounding">
+  return `<div class="web-grounding${opcoes.shopping ? " studio-shopping-grounding" : ""}">
     ${
       fontes.length
-        ? `<div class="web-results-header">Fontes consultadas na pesquisa profunda:</div>
+        ? `<div class="web-results-header">${opcoes.shopping ? "Lojas e páginas de produtos encontradas:" : "Fontes consultadas na pesquisa profunda:"}</div>
            <div class="web-cards-row">${fontes
              .slice(0, 8)
              .map((f) => {
@@ -548,7 +647,7 @@ function renderizarResultadosWeb(mensagem) {
     ${
       buscasWeb.length
         ? `<div class="web-queries">
-            <span class="web-grounding-label">Consultas na web</span>
+            <span class="web-grounding-label">${opcoes.shopping ? "Buscas realizadas" : "Consultas na web"}</span>
             <div class="web-query-list">${buscasWeb
               .map((q) => `<span class="web-query-chip">${escaparHtml(q)}</span>`)
               .join("")}</div>
@@ -937,6 +1036,7 @@ async function enviarChatLegado(prompt, historico, onChunk, signal, opcoes = {})
       history: historico,
       systemInstruction: opcoes?.systemInstruction || "",
       webSearch: Boolean(opcoes?.webSearch),
+      shopping: opcoes?.shopping || null,
       stream: true
     })
   });
@@ -996,6 +1096,7 @@ async function enviarChatComImagens(prompt, historico, anexos, onChunk, opcoes) 
       attachments: anexos,
       systemInstruction: opcoes.systemInstruction,
       reasoningLevel: opcoes.reasoningLevel,
+      shopping: opcoes.shopping || null,
       webSearch: Boolean(opcoes.webSearch || estado.webSearch)
     })
   });
@@ -1092,6 +1193,13 @@ async function enviarMensagem(textoForcado) {
       reasoningLevel: { baixo: "Baixo", medio: "Médio", alto: "Alto" }[estado.nivelPensamento],
       pensamentoProfundo: { ativo: true, nivel: estado.nivelPensamento },
       webSearch: usarWebSearch,
+      shopping:
+        estado.estudioChatModo === "shopping"
+          ? {
+              loja: estado.estudioOpcoes.loja || "todas",
+              foco: estado.estudioOpcoes.ordenar || "custo"
+            }
+          : null,
       attachments: anexosMensagem
         .filter((anexo) => anexo.tipo === "imagem" && anexo.dataUrl)
         .map((anexo) => ({ nome: anexo.nome, tipo: "imagem", mime: anexo.mime, dataUrl: anexo.dataUrl }))
@@ -1183,13 +1291,24 @@ const MODELOS_IMAGEM_FALLBACK = [
 
 function modelosImagem() {
   const catalogo = unoRouter?.MODELOS_IMAGEM_GRATUITOS_UNOROUTER;
-  if (!catalogo) return MODELOS_IMAGEM_FALLBACK;
-  return Object.entries(catalogo).flatMap(([chave, modelos]) =>
-    modelos.map((m) => ({
-      ...m,
-      grupo: chave === "agnes" ? "UnoRouter • Agnes" : "UnoRouter • AI Horde"
-    }))
-  );
+  const gratuitos = catalogo
+    ? Object.entries(catalogo).flatMap(([chave, modelos]) =>
+        modelos.map((m) => ({
+          ...m,
+          grupo: chave === "agnes" ? "UnoRouter • Agnes" : "UnoRouter • AI Horde"
+        }))
+      )
+    : MODELOS_IMAGEM_FALLBACK;
+  return [
+    ...gratuitos,
+    {
+      id: "gemini-2.5-flash-image",
+      nome: "Nano Banana",
+      descricao: "Edição com referência · pode gerar cobrança",
+      grupo: "Google Gemini • Pago opcional",
+      custo: "US$ 0,039/imagem"
+    }
+  ];
 }
 
 function nomeModeloImagem(id) {
@@ -1214,7 +1333,7 @@ function menuModelosImagemHtml() {
             <span class="mo-name">${escaparHtml(m.nome)}</span>
             <span class="mo-desc">${escaparHtml(m.descricao || "")}</span>
           </span>
-          <span class="mo-ctx">grátis</span>
+          <span class="mo-ctx">${escaparHtml(m.custo || "grátis")}</span>
         </button>`
       )
       .join("");
@@ -2867,6 +2986,7 @@ function markdownCardEstudos() {
 }
 
 function renderCardEstudos() {
+  const icones = ["#i-folha", "#i-porcento", "#i-livro", "#i-codigo", "#i-spark", "#i-nova", "#i-canvas", "#i-trofeu"];
   $("estudos-grid").innerHTML = MATERIAS_ESTUDO.map((grupo, indice) => {
     const chips = grupo.itens
       .map(
@@ -2874,17 +2994,36 @@ function renderCardEstudos() {
           `<button type="button" class="study-sugestao" data-estudo="${slugMateria(item)}">${escaparHtml(item)}</button>`
       )
       .join("");
-    return `<article class="study-card">
+    return `<article class="study-card" data-study-search="${escaparHtml(`${grupo.area} ${grupo.itens.join(" ")}`.toLowerCase())}">
       <div class="study-art art-${indice}">
         <img src="/ASSETS/estudos/${IMAGENS_ESTUDO[indice]}.jpg" alt="" loading="lazy" decoding="async" />
+        <div class="study-art-shade"></div>
+        <span class="study-art-icon" aria-hidden="true"><svg class="ico"><use href="${icones[indice % icones.length]}" /></svg></span>
+        <span class="study-art-label">TRILHA DE APRENDIZAGEM</span>
       </div>
       <div class="study-body">
         <div class="study-titulo"><strong>${escaparHtml(grupo.area)}</strong><span>${grupo.itens.length} matérias</span></div>
+        <p class="study-description">Explore os temas, organize sua trilha e pratique com ajuda da IA.</p>
         <div class="study-chips">${chips}</div>
+        <div class="study-card-footer"><span>Escolha um assunto para começar</span><svg class="ico"><use href="#i-chevron" /></svg></div>
       </div>
     </article>`;
   }).join("");
   $("estudos-total").textContent = `${TOTAL_MATERIAS_ESTUDO} matérias`;
+  filtrarEstudos();
+}
+
+function filtrarEstudos() {
+  const termo = normalizarBuscaNota($("estudos-busca").value);
+  const cards = [...$("estudos-grid").querySelectorAll(".study-card")];
+  let visiveis = 0;
+  for (const card of cards) {
+    const corresponde = normalizarBuscaNota(card.dataset.studySearch).includes(termo);
+    card.hidden = !corresponde;
+    if (corresponde) visiveis += 1;
+  }
+  $("estudos-total").textContent = termo ? `${visiveis} de ${TOTAL_MATERIAS_ESTUDO} matérias` : `${TOTAL_MATERIAS_ESTUDO} matérias`;
+  $("estudos-sem-resultados").hidden = visiveis !== 0;
 }
 
 function pedirEstudo(slug) {
@@ -3565,7 +3704,7 @@ const ESTUDIO_TOOLS = {
   imagens: {
     chip: "Imagens",
     titulo: "Criar imagens",
-    subtitulo: "Use um modelo ou descreva uma ideia. As imagens são geradas de graça pelos modelos gratuitos do UnoRouter.",
+    subtitulo: "Gere com modelos gratuitos ou escolha Nano Banana, que exige chave própria e pode gerar cobrança.",
     placeholder: "Descreva sua imagem",
     icone: "#i-imagem",
     tipo: "imagem",
@@ -3579,20 +3718,42 @@ const ESTUDIO_TOOLS = {
           ["quadrado", "1:1"],
           ["paisagem", "16:9"],
           ["retrato", "9:16"],
-          ["classico", "4:3"],
-          ["vertical", "3:4"]
+          ["classico", "4:3"]
         ]
       },
       {
         id: "formato",
-        rotulo: "Formato",
+        rotulo: "Estilo",
         icone: "#i-formato",
         padrao: "fotorrealista",
         valores: [
           ["fotorrealista", "Fotorrealista"],
           ["ilustracao", "Ilustração"],
+          ["minimalista", "Minimalista"],
           ["anime", "Anime"],
-          ["3d", "3D"]
+          ["3d", "3D"],
+          ["cinematografico", "Cinematográfico"]
+        ]
+      },
+      {
+        id: "qualidade",
+        rotulo: "Qualidade",
+        icone: "#i-spark",
+        padrao: "alta",
+        valores: [
+          ["padrao", "Padrão"],
+          ["alta", "Alta"]
+        ]
+      },
+      {
+        id: "variacao",
+        rotulo: "Variação",
+        icone: "#i-atualizar",
+        padrao: "equilibrada",
+        valores: [
+          ["fiel", "Fiel ao prompt"],
+          ["equilibrada", "Equilibrada"],
+          ["criativa", "Mais criativa"]
         ]
       }
     ],
@@ -3623,8 +3784,9 @@ const ESTUDIO_TOOLS = {
           ["javascript", "JavaScript"],
           ["python", "Python"],
           ["html", "HTML/CSS"],
+          ["typescript", "TypeScript"],
           ["sql", "SQL"],
-          ["outra", "Outra"]
+          ["auto", "Auto"]
         ]
       },
       {
@@ -3634,9 +3796,9 @@ const ESTUDIO_TOOLS = {
         padrao: "criar",
         valores: [
           ["criar", "Criar do zero"],
+          ["refatorar", "Refatorar"],
           ["explicar", "Explicar"],
-          ["corrigir", "Corrigir"],
-          ["revisar", "Revisar"]
+          ["corrigir", "Corrigir bugs"]
         ]
       }
     ],
@@ -3656,28 +3818,41 @@ const ESTUDIO_TOOLS = {
     tipo: "texto",
     opcoes: [
       {
-        id: "idioma",
-        rotulo: "Idioma",
+        id: "origem",
+        rotulo: "Idioma de origem",
         icone: "#i-externo",
-        padrao: "ingles",
+        padrao: "detectar",
         valores: [
+          ["detectar", "Detectar"],
+          ["portugues", "Português"],
           ["ingles", "Inglês"],
           ["espanhol", "Espanhol"],
           ["frances", "Francês"],
-          ["alemao", "Alemão"],
-          ["italiano", "Italiano"],
-          ["japones", "Japonês"]
+          ["alemao", "Alemão"]
+        ]
+      },
+      {
+        id: "idioma",
+        rotulo: "Idioma de destino",
+        icone: "#i-externo",
+        padrao: "portugues",
+        valores: [
+          ["portugues", "Português"],
+          ["ingles", "Inglês"],
+          ["espanhol", "Espanhol"],
+          ["frances", "Francês"],
+          ["alemao", "Alemão"]
         ]
       },
       {
         id: "registro",
-        rotulo: "Registro",
+        rotulo: "Tom",
         icone: "#i-livro",
         padrao: "natural",
         valores: [
           ["natural", "Natural"],
           ["formal", "Formal"],
-          ["literal", "Literal"]
+          ["tecnico", "Técnico"]
         ]
       }
     ],
@@ -3700,24 +3875,24 @@ const ESTUDIO_TOOLS = {
         id: "tom",
         rotulo: "Tom",
         icone: "#i-nova",
-        padrao: "formal",
+        padrao: "profissional",
         valores: [
-          ["formal", "Formal"],
+          ["profissional", "Profissional"],
           ["casual", "Casual"],
           ["persuasivo", "Persuasivo"],
-          ["tecnico", "Técnico"],
-          ["amigavel", "Amigável"]
+          ["conciso", "Conciso"],
+          ["academico", "Acadêmico"]
         ]
       },
       {
         id: "tamanho",
         rotulo: "Tamanho",
         icone: "#i-formato",
-        padrao: "manter",
+        padrao: "equilibrado",
         valores: [
-          ["manter", "Manter"],
-          ["encurtar", "Encurtar"],
-          ["expandir", "Expandir"]
+          ["mais-curto", "Mais curto"],
+          ["equilibrado", "Equilibrado"],
+          ["mais-detalhado", "Mais detalhado"]
         ]
       }
     ],
@@ -3743,19 +3918,20 @@ const ESTUDIO_TOOLS = {
         padrao: "topicos",
         valores: [
           ["topicos", "Tópicos"],
-          ["paragrafo", "Parágrafo"],
-          ["tabela", "Tabela"]
+          ["paragrafo", "Parágrafo curto"],
+          ["executivo", "Executivo"],
+          ["mapa-mental", "Mapa mental em texto"]
         ]
       },
       {
         id: "tamanho",
-        rotulo: "Tamanho",
+        rotulo: "Nível de detalhe",
         icone: "#i-proporcao",
         padrao: "medio",
         valores: [
-          ["curto", "Curto"],
+          ["baixo", "Baixo"],
           ["medio", "Médio"],
-          ["detalhado", "Detalhado"]
+          ["alto", "Alto"]
         ]
       }
     ],
@@ -3782,8 +3958,19 @@ const ESTUDIO_TOOLS = {
         valores: [
           ["profissional", "Profissional"],
           ["amigavel", "Amigável"],
-          ["formal", "Formal"],
-          ["curto", "Curto"]
+          ["direto", "Direto"],
+          ["followup", "Cobrança / Follow-up"]
+        ]
+      },
+      {
+        id: "comprimento",
+        rotulo: "Comprimento",
+        icone: "#i-formato",
+        padrao: "equilibrado",
+        valores: [
+          ["curto", "Curto"],
+          ["equilibrado", "Equilibrado"],
+          ["detalhado", "Detalhado"]
         ]
       },
       {
@@ -3931,8 +4118,8 @@ const ESTUDIO_TOOLS = {
   shopping: {
     chip: "Shopping",
     titulo: "E-commerce & Shopping",
-    subtitulo: "Pesquise qualquer produto e compare modelos e preços no Mercado Livre, Americanas, Amazon e mais.",
-    placeholder: "Digite o produto ou modelo (ex: Celular Samsung Galaxy S24)",
+    subtitulo: "Encontre produtos em lojas brasileiras, compare ofertas com pesquisa na Web e confira as fontes.",
+    placeholder: "O que você procura? Inclua marca, modelo, orçamento ou características.",
     icone: "#i-cesta",
     tipo: "texto",
     opcoes: [
@@ -3951,7 +4138,7 @@ const ESTUDIO_TOOLS = {
       },
       {
         id: "ordenar",
-        rotulo: "Foco",
+        rotulo: "Priorizar",
         icone: "#i-spark",
         padrao: "custo",
         valores: [
@@ -3962,10 +4149,10 @@ const ESTUDIO_TOOLS = {
       }
     ],
     exemplos: [
-      { rotulo: "Celular", sub: "Comparar modelos", prompt: "Celular intermediário até R$ 2.000 com boa câmera" },
-      { rotulo: "Notebook", sub: "Estudo e trabalho", prompt: "Notebook i5 ou Ryzen 5 com 16GB RAM" },
-      { rotulo: "Fone Bluetooth", sub: "Cancelamento de ruído", prompt: "Fone de ouvido Bluetooth com ANC" },
-      { rotulo: "Smart TV", sub: "50 ou 55 polegadas", prompt: "Smart TV 4K 55 polegadas" }
+      { rotulo: "Celular", sub: "Câmera e custo-benefício", prompt: "Compare celulares até R$ 2.000 com boa câmera e pelo menos 128 GB" },
+      { rotulo: "Notebook", sub: "Estudo e trabalho", prompt: "Notebook com 16 GB de RAM para estudar e trabalhar; compare preço e processador" },
+      { rotulo: "Fone Bluetooth", sub: "Cancelamento de ruído", prompt: "Fone Bluetooth com cancelamento de ruído, boa bateria e preço até R$ 800" },
+      { rotulo: "Smart TV", sub: "4K para sala", prompt: "Smart TV 4K de 55 polegadas com bom custo-benefício" }
     ]
   }
 };
@@ -3981,16 +4168,113 @@ const TAMANHOS_IMAGEM = {
   quadrado: [1024, 1024],
   paisagem: [1280, 720],
   retrato: [720, 1280],
-  classico: [1152, 864],
-  vertical: [864, 1152]
+  classico: [1152, 864]
 };
 
 const ESTILOS_IMAGEM = {
   fotorrealista: "fotografia hiper-realista, iluminação cinematográfica, riqueza de detalhes",
   ilustracao: "ilustração digital vibrante, traços limpos, cores saturadas",
+  minimalista: "composição minimalista, formas essenciais, espaço negativo e paleta contida",
   anime: "arte estilo anime, cores vivas, composição dinâmica",
-  "3d": "render 3D com materiais suaves e iluminação de estúdio"
+  "3d": "render 3D com materiais suaves e iluminação de estúdio",
+  cinematografico: "composição cinematográfica, iluminação dramática e enquadramento de filme"
 };
+
+const MODELO_NANO_BANANA = "gemini-2.5-flash-image";
+
+function cancelarEstudio() {
+  const controlador = estado.estudioAbort;
+  if (!controlador) return;
+  controlador.abort();
+  if (estado.estudioTool === "imagens" && estado.estudioUltimo?.anexos?.length) {
+    estado.anexos = estado.estudioUltimo.anexos.map((anexo) => ({ ...anexo }));
+    renderAnexos();
+  }
+  estado.estudioAbort = null;
+  estado.estudioGerando = false;
+  atualizarStudioEnviar();
+
+  const status = $("studio-status");
+  if (status) {
+    status.classList.remove("gerando");
+    status.textContent = "Cancelado";
+  }
+  const cancelar = $("studio-result")?.querySelector('[data-studio-acao="cancelar"]');
+  if (cancelar) cancelar.hidden = true;
+
+  const moldura = $("studio-img-wrap");
+  if (moldura) {
+    moldura.classList.remove("gerando");
+    moldura.innerHTML = `<p class="studio-erro">Geração cancelada.</p>`;
+  } else {
+    const saida = $("studio-saida");
+    if (saida) saida.innerHTML = `<p class="studio-erro">Geração cancelada.</p>`;
+  }
+}
+
+function miniaturaImagemBiblioteca(imagem) {
+  return new Promise((resolve) => {
+    try {
+      const largura = imagem.naturalWidth || imagem.width;
+      const altura = imagem.naturalHeight || imagem.height;
+      if (!largura || !altura) {
+        resolve("");
+        return;
+      }
+
+      const reduzir = (limite, qualidade) => {
+        const escala = Math.min(1, limite / Math.max(largura, altura));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(largura * escala));
+        canvas.height = Math.max(1, Math.round(altura * escala));
+        canvas.getContext("2d").drawImage(imagem, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL("image/webp", qualidade);
+      };
+
+      let miniatura = reduzir(512, 0.72);
+      if (miniatura.length > 450000) miniatura = reduzir(320, 0.58);
+      resolve(miniatura.length <= 450000 ? miniatura : "");
+    } catch {
+      resolve("");
+    }
+  });
+}
+
+async function baixarImagemPng(url) {
+  if (!url) return;
+  const imagem = new Image();
+  if (/^https?:/i.test(url)) imagem.crossOrigin = "anonymous";
+  try {
+    await new Promise((resolve, reject) => {
+      imagem.onload = resolve;
+      imagem.onerror = reject;
+      imagem.src = url;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = imagem.naturalWidth;
+    canvas.height = imagem.naturalHeight;
+    const contexto = canvas.getContext("2d");
+    if (!contexto) throw new Error("Seu navegador não conseguiu preparar o PNG.");
+    contexto.drawImage(imagem, 0, 0);
+    const arquivo = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!arquivo) throw new Error("Não foi possível converter a imagem para PNG.");
+    const objetoUrl = URL.createObjectURL(arquivo);
+    const link = document.createElement("a");
+    link.href = objetoUrl;
+    link.download = "willian-imagem-gerada.png";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objetoUrl), 1000);
+  } catch {
+    if (/^https?:/i.test(url)) {
+      window.open(url, "_blank", "noopener");
+      toast("O provedor não permite converter para PNG; a imagem foi aberta para salvar.");
+      return;
+    }
+    toast("Não foi possível baixar a imagem em PNG.");
+  }
+}
 
 function renderEstudio() {
   const chave = ESTUDIO_TOOLS[estado.estudioTool] ? estado.estudioTool : "imagens";
@@ -4033,6 +4317,7 @@ function renderEstudio() {
   entrada.style.height = "auto";
 
   const resultado = $("studio-result");
+  resultado.classList.toggle("studio-result-shopping", chave === "shopping");
   resultado.hidden = true;
   resultado.innerHTML = "";
   $("studio-tools-menu").hidden = true;
@@ -4100,7 +4385,7 @@ function renderStudioToolsGrid() {
   const grade = $("studio-tools-grid");
   grade.innerHTML = Object.entries(ESTUDIO_TOOLS)
     .map(
-      ([chave, meta]) => `<button type="button" class="studio-tool-card ${chave === estado.estudioTool ? "ativo" : ""}" data-estudio-tool="${chave}" aria-pressed="${chave === estado.estudioTool}">
+      ([chave, meta]) => `<button type="button" class="studio-tool-card ${chave === estado.estudioTool ? "ativo" : ""}" data-estudio-tool="${chave}" aria-pressed="${chave === estado.estudioTool}" title="${escaparHtml(meta.chip)}">
         <span class="studio-tool-icon"><svg class="ico"><use href="${meta.icone}" /></svg></span>
         <span class="studio-tool-copy"><strong>${escaparHtml(meta.chip)}</strong><small>${escaparHtml(meta.placeholder)}</small></span>
       </button>`
@@ -4151,7 +4436,8 @@ function renderStudioModelos() {
     }
     menu.innerHTML = menuModelosImagemHtml();
     nome.textContent = nomeModeloImagem(estado.modeloImagem);
-    $("studio-modelo-logo").src = "/ASSETS/logos/unorouter.svg";
+    $("studio-modelo-logo").src =
+      estado.modeloImagem === MODELO_NANO_BANANA ? "/ASSETS/logos/google-g.svg" : "/ASSETS/logos/unorouter.svg";
     return;
   }
   menu.innerHTML = menuModelosHtml();
@@ -4222,18 +4508,24 @@ function instrucaoEstudio(chave, meta = ESTUDIO_TOOLS[chave], formatoEstruturado
     return `${base} Você é um engenheiro de software sênior. Tarefa preferida: ${rotuloOpcaoEstudio(meta, "tarefa").toLowerCase()} em ${rotuloOpcaoEstudio(meta, "linguagem")}. Siga o pedido explícito do usuário se ele indicar outra tarefa. Use os arquivos anexados como fonte ao revisar código; não peça que o usuário cole o código no campo. Se não houver arquivo anexado, crie o que foi descrito. Entregue arquivos completos em blocos com a linguagem marcada e explique as alterações em poucas linhas.`;
   }
   if (chave === "tradutor") {
+    const origem = rotuloOpcaoEstudio(meta, "origem");
     const idioma = rotuloOpcaoEstudio(meta, "idioma");
-    return `${base} Traduza o texto do usuário para ${idioma}, com registro ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Entregue a tradução e, se necessário, notas curtas de adaptação.`;
+    const origemTexto = origem === "Detectar" ? "detectando automaticamente o idioma de origem" : `do ${origem}`;
+    return `${base} Traduza o texto do usuário ${origemTexto} para ${idioma}, com tom ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Preserve o sentido e a formatação; entregue a tradução e, se necessário, notas curtas de adaptação.`;
   }
   if (chave === "reescritor") {
-    const tamanho = { manter: "mantendo o tamanho", encurtar: "mais curto", expandir: "mais detalhado" }[rotuloOpcaoEstudio(meta, "tamanho").toLowerCase()] || "";
+    const tamanho = {
+      "mais curto": "mais curto",
+      equilibrado: "com comprimento equilibrado",
+      "mais detalhado": "mais detalhado"
+    }[rotuloOpcaoEstudio(meta, "tamanho").toLowerCase()] || "";
     return `${base} Reescreva o texto do usuário em tom ${rotuloOpcaoEstudio(meta, "tom").toLowerCase()}, ${tamanho}. Preserve o significado original.`;
   }
   if (chave === "resumidor") {
-    return `${base} Resuma o texto do usuário em formato de ${rotuloOpcaoEstudio(meta, "formato").toLowerCase()}, tamanho ${rotuloOpcaoEstudio(meta, "tamanho").toLowerCase()}.`;
+    return `${base} Resuma o texto do usuário em formato de ${rotuloOpcaoEstudio(meta, "formato").toLowerCase()}, com nível de detalhe ${rotuloOpcaoEstudio(meta, "tamanho").toLowerCase()}. Preserve os fatos e não acrescente informações ausentes.`;
   }
   if (chave === "email") {
-    return `${base} Escreva um e-mail em ${rotuloOpcaoEstudio(meta, "idioma")} com tom ${rotuloOpcaoEstudio(meta, "tom").toLowerCase()}. Inclua assunto, saudação, corpo objetivo e assinatura.`;
+    return `${base} Escreva um e-mail em ${rotuloOpcaoEstudio(meta, "idioma")} com tom ${rotuloOpcaoEstudio(meta, "tom").toLowerCase()} e comprimento ${rotuloOpcaoEstudio(meta, "comprimento").toLowerCase()}. Entregue o assunto em uma linha "Assunto: ..." e, em seguida, saudação, corpo e assinatura.`;
   }
   if (chave === "flashcards") {
     const quantidade = rotuloOpcaoEstudio(meta, "quantidade");
@@ -4257,63 +4549,98 @@ function instrucaoEstudio(chave, meta = ESTUDIO_TOOLS[chave], formatoEstruturado
   }
   if (chave === "gramatica") {
     const estilo = { "revisão leve": "revisão leve, mantendo a voz do autor", reescrita: "reescrita completa para maior clareza" }[rotuloOpcaoEstudio(meta, "estilo").toLowerCase()] || "";
-    return `${base} Corrija gramática, ortografia e clareza do texto do usuário (${estilo}), com registro ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Mostre a versão corrigida e uma lista curta de alterações.`;
+    return `${base} Corrija gramática, ortografia e clareza do texto do usuário (${estilo}), com registro ${rotuloOpcaoEstudio(meta, "registro").toLowerCase()}. Mostre primeiro a versão corrigida e depois uma lista clara das alterações, citando o trecho corrigido e justificando cada mudança brevemente.`;
   }
   if (chave === "shopping") {
     const loja = rotuloOpcaoEstudio(meta, "loja");
-    const foco = rotuloOpcaoEstudio(meta, "ordenar");
-    return `${base} Pesquise na web o produto solicitado pelo usuário com foco em ${foco.toLowerCase()}, priorizando ${loja === "Todas as lojas" ? "Mercado Livre, Americanas, Amazon e Magazine Luiza" : loja}. Compare modelos usando somente dados e links encontrados nas fontes consultadas. Nunca invente preço, disponibilidade, avaliação ou URL; sinalize claramente quando algum dado não puder ser verificado. Apresente em tabela Markdown com produto, preço encontrado, principais especificações e link da fonte, seguida por uma recomendação objetiva.`;
+    const prioridade = rotuloOpcaoEstudio(meta, "ordenar");
+    return `${base} Ajude o usuário a pesquisar e comparar produtos para compra. Faça a pesquisa na Web priorizando ${loja}; use somente as fontes reais de lojas fornecidas no contexto. Compare opções em uma tabela Markdown com produto/modelo, loja, preço explicitamente encontrado, características relevantes e citação da fonte no formato [1]. Não invente preço, desconto, frete, avaliação, estoque, especificação ou link. Quando a informação não estiver nas fontes, escreva "não informado". Priorize ${prioridade.toLowerCase()}, explique brevemente os prós e contras e termine com uma recomendação alinhada ao pedido. Se a pesquisa não encontrar ofertas verificáveis, diga isso sem estimar preços; oriente a conferir valor final, frete e disponibilidade diretamente na loja.`;
   }
   return base;
 }
 
 async function gerarImagemEstudio(texto) {
   if (estado.estudioGerando) return;
-  const [largura, altura] = TAMANHOS_IMAGEM[estado.estudioOpcoes.proporcao] || TAMANHOS_IMAGEM.quadrado;
+  const [larguraBase, alturaBase] = TAMANHOS_IMAGEM[estado.estudioOpcoes.proporcao] || TAMANHOS_IMAGEM.quadrado;
+  const escala = estado.estudioOpcoes.qualidade === "padrao" ? 0.75 : 1;
+  const largura = Math.round(larguraBase * escala);
+  const altura = Math.round(alturaBase * escala);
   const estilo = ESTILOS_IMAGEM[estado.estudioOpcoes.formato] || ESTILOS_IMAGEM.fotorrealista;
+  const qualidade = estado.estudioOpcoes.qualidade || "alta";
+  const variacao = estado.estudioOpcoes.variacao || "equilibrada";
+  const modelo = estado.modeloImagem;
+  const anexosUsados = estado.anexos.map((anexo) => ({ ...anexo }));
+  const imagensReferencia = anexosUsados.filter((anexo) => anexo.tipo === "imagem" && anexo.dataUrl);
+  if (imagensReferencia.length && modelo !== MODELO_NANO_BANANA) {
+    toast("Para usar uma foto como referência, selecione Nano Banana. A chamada pode gerar cobrança.");
+    return;
+  }
   const promptFinal = [
-    `Crie uma imagem original seguindo fielmente esta descrição: "${texto.trim()}".`,
+    `Crie uma imagem original seguindo fielmente esta descrição: "${montarPromptComAnexos(texto, anexosUsados) || texto}".`,
+    ...(imagensReferencia.length ? ["Use as fotos anexadas como referência visual para a edição solicitada pelo usuário."] : []),
     `Direção visual: ${estilo}.`,
+    `Qualidade solicitada: ${qualidade === "alta" ? "alta definição e alto nível de detalhes" : "padrão"}.`,
+    `Interpretação: ${
+      variacao === "fiel" ? "preserve a descrição com máxima fidelidade" : variacao === "criativa" ? "use uma interpretação visual mais criativa" : "equilibre fidelidade e criatividade"
+    }.`,
     "Construa uma composição clara e equilibrada, com o assunto principal bem definido e enquadrado por inteiro.",
     "Use iluminação coerente, profundidade, texturas nítidas e detalhes ricos sem poluir a cena.",
     "Mantenha consistência visual entre cores, materiais, perspectiva e elementos de fundo.",
     "Não adicione letras, logotipos ou marcas d'água, a menos que tenham sido pedidos explicitamente."
   ].join("\n");
-  const modelo = estado.modeloImagem;
+  const proporcoes = {
+    quadrado: "1:1",
+    paisagem: "16:9",
+    retrato: "9:16",
+    classico: "4:3"
+  };
+  const aspectRatio = proporcoes[estado.estudioOpcoes.proporcao] || "1:1";
 
   const caixa = $("studio-result");
   caixa.hidden = false;
   caixa.innerHTML = `<article class="studio-card">
+    <header class="studio-card-head">
+      <span class="studio-card-tag">${escaparHtml(nomeModeloImagem(modelo))} · ${largura}×${altura}</span>
+      <span class="studio-card-status gerando" id="studio-status">Gerando</span>
+      <button type="button" class="studio-cancelar" data-studio-acao="cancelar">Cancelar</button>
+    </header>
     <div class="studio-img-wrap gerando" id="studio-img-wrap">
       <img id="studio-img" alt="${escaparHtml(texto)}" />
     </div>
     <footer class="studio-card-foot">
-      <span class="studio-card-tag">${escaparHtml(nomeModeloImagem(modelo))} · ${largura}×${altura}</span>
       <div class="studio-card-btns">
-        <button type="button" data-studio-acao="variacao"><svg class="ico"><use href="#i-atualizar" /></svg>Nova variação</button>
-        <button type="button" data-studio-acao="abrir-imagem"><svg class="ico"><use href="#i-baixar" /></svg>Abrir imagem</button>
+        <button type="button" data-studio-acao="variacao" disabled><svg class="ico"><use href="#i-atualizar" /></svg>Regerar</button>
+        <button type="button" data-studio-acao="baixar-imagem" disabled><svg class="ico"><use href="#i-baixar" /></svg>Baixar PNG</button>
+        <button type="button" data-studio-acao="copiar-prompt"><svg class="ico"><use href="#i-copiar" /></svg>Copiar prompt</button>
       </div>
     </footer>
   </article>`;
 
   const imagem = $("studio-img");
   const moldura = $("studio-img-wrap");
-  estado.estudioUltimo = { chave: "imagens", prompt: texto, url: "", largura, altura, modelo };
+  estado.estudioUltimo = { chave: "imagens", prompt: texto, url: "", largura, altura, modelo, anexos: anexosUsados };
   estado.estudioGerando = true;
   estado.estudioAbort?.abort?.();
   const controlador = new AbortController();
   estado.estudioAbort = controlador;
   const sinal = controlador.signal;
+  limparAnexos();
   atualizarStudioEnviar();
 
   try {
-    const dados = unoRouter?.gerarImagemUnoRouter
-      ? await unoRouter.gerarImagemUnoRouter(promptFinal, modelo, { width: largura, height: altura, signal: sinal })
-      : await (async () => {
+    const dados = modelo === MODELO_NANO_BANANA || !unoRouter?.gerarImagemUnoRouter
+      ? await (async () => {
           const resposta = await fetch("/api/imagem", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ prompt: promptFinal, model: modelo, width: largura, height: altura }),
+            body: JSON.stringify({
+              prompt: promptFinal,
+              model: modelo,
+              width: largura,
+              height: altura,
+              aspectRatio,
+              referenceImages: imagensReferencia.map(({ nome, mime, dataUrl }) => ({ nome, mime, dataUrl }))
+            }),
             signal: sinal
           });
           const corpo = await resposta.json().catch(() => ({}));
@@ -4324,7 +4651,8 @@ async function gerarImagemEstudio(texto) {
             throw erro;
           }
           return corpo;
-        })();
+        })()
+      : await unoRouter.gerarImagemUnoRouter(promptFinal, modelo, { width: largura, height: altura, signal: sinal });
 
     const url = dados?.url;
     if (!url) throw new Error("A UnoRouter não retornou uma imagem válida.");
@@ -4336,68 +4664,96 @@ async function gerarImagemEstudio(texto) {
       if (tag) tag.textContent = `${provedorUsado} · ${largura}×${altura}`;
     }
 
-    estado.estudioUltimo = { chave: "imagens", prompt: texto, url, largura, altura, modelo };
-    let finalizada = false;
-    const finalizar = () => {
-      if (finalizada || sinal.aborted || estado.estudioAbort !== controlador) return;
-      finalizada = true;
-      moldura.classList.remove("gerando");
-      if (estado.estudioAbort === controlador) {
-        estado.estudioGerando = false;
-        estado.estudioAbort = null;
-        atualizarStudioEnviar();
-      }
-      if (estado.estudioUltimo?.url !== url) return;
-      if (!/^https?:/i.test(url)) {
-        toast("Imagem gerada. Use Baixar imagem para salvá-la no dispositivo.");
-        return;
-      }
-      const salva = dados?.urlPersistivel !== false && adicionarCriacao({
-        tipo: "imagem",
-        ferramenta: "imagens",
-        titulo: texto.replace(/\s+/g, " ").slice(0, 70),
-        prompt: texto,
-        url,
-        largura,
-        altura,
-        modelo
-      });
-      if (!salva) {
-        toast("Imagem gerada, mas não foi salva na Biblioteca. Baixe-a para não perdê-la.");
-      } else {
-        toast(
-          provedorUsado === "UnoRouter"
-            ? "Imagem gerada e salva na Biblioteca."
-            : `UnoRouter indisponível agora; imagem gerada com ${provedorUsado} e salva na Biblioteca.`
-        );
-      }
-    };
-
-    imagem.addEventListener("load", finalizar, { once: true });
-    imagem.addEventListener(
-      "error",
-      () => {
-        if (sinal.aborted || estado.estudioAbort !== controlador) return;
+    estado.estudioUltimo = { chave: "imagens", prompt: texto, url, largura, altura, modelo, anexos: anexosUsados };
+    await new Promise((resolve) => {
+      let finalizada = false;
+      const finalizar = async () => {
+        if (finalizada) return;
+        if (sinal.aborted || estado.estudioAbort !== controlador) {
+          resolve();
+          return;
+        }
+        finalizada = true;
+        moldura.classList.remove("gerando");
+        const status = $("studio-status");
+        if (status) {
+          status.classList.remove("gerando");
+          status.textContent = "Concluído";
+        }
+        caixa.querySelector('[data-studio-acao="cancelar"]')?.setAttribute("hidden", "");
+        caixa.querySelector('[data-studio-acao="variacao"]')?.removeAttribute("disabled");
+        caixa.querySelector('[data-studio-acao="baixar-imagem"]')?.removeAttribute("disabled");
+        if (estado.estudioAbort === controlador) {
+          estado.estudioGerando = false;
+          estado.estudioAbort = null;
+          atualizarStudioEnviar();
+        }
+        try {
+          if (estado.estudioUltimo?.url !== url) return;
+          const urlBiblioteca =
+            dados?.urlPersistivel === false ? await miniaturaImagemBiblioteca(imagem) : url;
+          const salva = Boolean(urlBiblioteca) && adicionarCriacao({
+            tipo: "imagem",
+            ferramenta: "imagens",
+            titulo: texto.replace(/\s+/g, " ").slice(0, 70),
+            prompt: texto,
+            url: urlBiblioteca,
+            largura,
+            altura,
+            modelo
+          });
+          if (!salva) {
+            toast("Imagem gerada, mas não foi salva na Biblioteca. Baixe o PNG para não perdê-la.");
+          } else {
+            toast(
+              dados?.fallback
+                ? `Nano Banana indisponível; fallback gratuito com ${provedorUsado}. Imagem salva na Biblioteca.`
+                : provedorUsado === "Google Gemini"
+                ? "Nano Banana gerou a imagem. Ela foi salva como miniatura na Biblioteca."
+                : provedorUsado === "UnoRouter"
+                ? "Imagem gerada e salva na Biblioteca."
+                : `Imagem gerada com ${provedorUsado} e salva na Biblioteca.`
+            );
+          }
+        } finally {
+          resolve();
+        }
+      };
+      const falha = () => {
+        if (finalizada) return;
+        finalizada = true;
+        if (sinal.aborted || estado.estudioAbort !== controlador) {
+          resolve();
+          return;
+        }
         moldura.classList.remove("gerando");
         moldura.innerHTML = `<p class="studio-erro">A imagem foi gerada, mas não pôde ser carregada. Verifique a conexão ou tente gerar outra variação.</p>`;
-        const abrir = caixa.querySelector('[data-studio-acao="abrir-imagem"]');
-        if (abrir) abrir.disabled = true;
+        const baixar = caixa.querySelector('[data-studio-acao="baixar-imagem"]');
+        if (baixar) baixar.disabled = true;
+        const status = $("studio-status");
+        if (status) {
+          status.classList.remove("gerando");
+          status.textContent = "Falhou";
+        }
+        caixa.querySelector('[data-studio-acao="cancelar"]')?.setAttribute("hidden", "");
         if (estado.estudioUltimo) estado.estudioUltimo.url = "";
         if (estado.estudioAbort === controlador) {
           estado.estudioGerando = false;
           estado.estudioAbort = null;
           atualizarStudioEnviar();
         }
-      },
-      { once: true }
-    );
+        resolve();
+      };
 
-    if (/^data:image\//i.test(url)) {
-      const botaoAbrir = caixa.querySelector('[data-studio-acao="abrir-imagem"]');
-      if (botaoAbrir) botaoAbrir.innerHTML = '<svg class="ico"><use href="#i-baixar" /></svg>Baixar imagem';
-    }
-    imagem.src = url;
-    if (imagem.complete && imagem.naturalWidth) finalizar();
+      sinal.addEventListener("abort", resolve, { once: true });
+      imagem.addEventListener("load", finalizar, { once: true });
+      imagem.addEventListener("error", falha, { once: true });
+      imagem.src = url;
+      if (imagem.complete) {
+        if (imagem.naturalWidth) finalizar();
+        else falha();
+      }
+    });
   } catch (erro) {
     if (sinal.aborted || estado.estudioAbort !== controlador) return;
     if (erro?.name === "AbortError") {
@@ -4407,8 +4763,14 @@ async function gerarImagemEstudio(texto) {
     }
     moldura.classList.remove("gerando");
     if (estado.estudioUltimo) estado.estudioUltimo.url = "";
-    const abrir = caixa.querySelector('[data-studio-acao="abrir-imagem"]');
-    if (abrir) abrir.disabled = true;
+    const baixar = caixa.querySelector('[data-studio-acao="baixar-imagem"]');
+    if (baixar) baixar.disabled = true;
+    const status = $("studio-status");
+    if (status) {
+      status.classList.remove("gerando");
+      status.textContent = "Falhou";
+    }
+    caixa.querySelector('[data-studio-acao="cancelar"]')?.setAttribute("hidden", "");
     const link = erro?.link
       ? ` <a href="${escaparHtml(erro.link)}" target="_blank" rel="noopener">Ajustar consentimentos</a>`
       : "";
@@ -4772,6 +5134,7 @@ async function gerarTextoEstudio(texto, meta, chave) {
     <header class="studio-card-head">
       <span class="studio-card-tag">${escaparHtml(meta.chip)}</span>
       <span class="studio-card-status gerando" id="studio-status">${modoShopping ? "Pesquisando na web" : "Gerando"}</span>
+      <button type="button" class="studio-cancelar" data-studio-acao="cancelar">Cancelar</button>
     </header>
     <div class="md studio-md" id="studio-saida">${
       modoShopping
@@ -4814,6 +5177,12 @@ async function gerarTextoEstudio(texto, meta, chave) {
       systemInstruction: instrucaoEstudio(chave, meta, modoInterativo || modoClassico),
       signal: controlador.signal,
       reasoningLevel: "Alto",
+      shopping: modoShopping
+        ? {
+            loja: estado.estudioOpcoes.loja,
+            foco: estado.estudioOpcoes.ordenar
+          }
+        : null,
       webSearch: modoShopping
         ? { ativo: true, profundidade: "basica", maxResultados: 8, idioma: "pt-BR", incluirFontes: true }
         : false
@@ -4851,6 +5220,7 @@ async function gerarTextoEstudio(texto, meta, chave) {
     }
     status.classList.remove("gerando");
     status.textContent = "Concluído";
+    caixa.querySelector('[data-studio-acao="cancelar"]')?.setAttribute("hidden", "");
     $("studio-foot").hidden = false;
     estado.estudioUltimo = { chave, prompt: texto, texto: textoResultado, fontes, anexos: anexosUsados };
 
@@ -4878,6 +5248,7 @@ async function gerarTextoEstudio(texto, meta, chave) {
     if (erro?.name === "AbortError") return;
     status.classList.remove("gerando");
     status.textContent = "Falhou";
+    caixa.querySelector('[data-studio-acao="cancelar"]')?.setAttribute("hidden", "");
     saida.innerHTML = `<p class="studio-erro">${escaparHtml(erro?.message || "Não foi possível gerar agora. Tente novamente.")}</p>`;
   } finally {
     if (estado.estudioAbort === controlador) {
@@ -4909,9 +5280,13 @@ function renderSaidaEstudio(chave, resposta, textoOriginal, fontes = [], buscasW
     </div>`;
   }
   if (chave === "email") {
+    const { assunto, corpo } = partesEmailEstudio(resposta);
     return `<article class="studio-email-preview">
       <div class="studio-email-heading"><svg class="ico"><use href="#i-email" /></svg><span>Prévia do e-mail</span></div>
-      <div class="studio-email-body md">${markdown}</div>
+      <div class="studio-email-body">
+        ${assunto ? `<div class="studio-email-subject"><strong>Assunto</strong><span>${escaparHtml(assunto)}</span></div>` : ""}
+        <div class="md">${renderizarMarkdown(corpo || resposta)}</div>
+      </div>
     </article>`;
   }
   if (chave === "resumidor") {
@@ -4927,15 +5302,19 @@ function renderSaidaEstudio(chave, resposta, textoOriginal, fontes = [], buscasW
     </article>`;
   }
   if (chave === "shopping") {
-    const fontesHtml = renderizarResultadosWeb({ fontes, buscasWeb, streaming: false });
+    const fontesHtml = renderizarResultadosWeb({ fontes, buscasWeb, streaming: false }, { shopping: true });
     const avisoFontes = fontes.some((fonte) => fonte?.url)
       ? ""
-      : `<p class="studio-shopping-warning">Não recebemos links de fontes verificáveis nesta resposta. Confirme preços e disponibilidade antes de comprar.</p>`;
+      : `<p class="studio-shopping-warning">Nenhuma oferta verificável foi encontrada nas lojas consultadas. Tente outro modelo ou confira os resultados diretamente nas lojas.</p>`;
     return `<div class="studio-shopping-output">
-      <div class="studio-shopping-heading"><svg class="ico"><use href="#i-cesta" /></svg><span>Comparação de produtos</span></div>
-      <div class="md">${markdown}</div>
+      <div class="studio-shopping-heading">
+        <div class="studio-shopping-heading-title"><svg class="ico"><use href="#i-cesta" /></svg><span>Pesquisa de produtos</span></div>
+        <span class="studio-shopping-live"><span></span> Pesquisa na Web</span>
+      </div>
+      <div class="studio-shopping-answer md">${markdown}</div>
       ${fontesHtml}
       ${avisoFontes}
+      ${fontes.length ? `<p class="studio-shopping-disclaimer">Preços, estoque, frete e condições podem mudar. Confirme os detalhes na loja antes de comprar.</p>` : ""}
     </div>`;
   }
   return markdown;
@@ -4980,11 +5359,25 @@ function salvarBiblioteca() {
 }
 
 function adicionarCriacao(criacao) {
-  estado.biblioteca.unshift({ id: idUnico(), criadoEm: Date.now(), ...criacao });
+  const urlImagem = criacao.tipo === "imagem" && /^data:image\//i.test(criacao.url || "") ? criacao.url : "";
+  const totalImagemArmazenada = estado.biblioteca.reduce(
+    (total, item) => total + (item.tipo === "imagem" && /^data:image\//i.test(item.url || "") ? item.url.length : 0),
+    0
+  );
+  if (urlImagem && (urlImagem.length > 450000 || totalImagemArmazenada + urlImagem.length > 1200000)) {
+    return false;
+  }
+  const novaCriacao = { id: idUnico(), criadoEm: Date.now(), ...criacao };
+  estado.biblioteca.unshift(novaCriacao);
   if (estado.biblioteca.length > 60) estado.biblioteca.length = 60;
   const salva = salvarBiblioteca();
+  if (!salva) {
+    estado.biblioteca = estado.biblioteca.filter((item) => item.id !== novaCriacao.id);
+    if (estado.view === "biblioteca") renderBiblioteca();
+    return false;
+  }
   if (estado.view === "biblioteca") renderBiblioteca();
-  return salva;
+  return true;
 }
 
 function apagarCriacao(id) {
@@ -5055,6 +5448,10 @@ function renderBiblioteca() {
         <div class="bib-info">
           <strong>${escaparHtml(criacao.titulo || "Criação sem título")}</strong>
           <span>${rotuloTipo} · ${formatarDataCriacao(criacao.criadoEm || Date.now())}</span>
+          <div class="bib-actions">
+            <button type="button" data-bib-copy="${criacao.id}">Copiar</button>
+            <button type="button" data-bib-download="${criacao.id}">Baixar</button>
+          </div>
         </div>
       </article>`;
     })
@@ -5071,84 +5468,694 @@ function abrirCriacao(id) {
   abrirCanvas(criacao.texto || criacao.prompt || "");
 }
 
+function copiarCriacao(id) {
+  const criacao = estado.biblioteca.find((item) => item.id === id);
+  if (!criacao) return;
+  copiarTexto(criacao.tipo === "imagem" ? criacao.prompt || "" : criacao.texto || criacao.prompt || "");
+}
+
+function baixarCriacao(id) {
+  const criacao = estado.biblioteca.find((item) => item.id === id);
+  if (!criacao) return;
+  if (criacao.tipo === "imagem") {
+    baixarImagemPng(criacao.url);
+    return;
+  }
+  const arquivo = new Blob([criacao.texto || criacao.prompt || ""], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(arquivo);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${String(criacao.titulo || "criacao").replace(/[<>:"/\\|?*\x00-\x1F]/g, "-").slice(0, 80)}.txt`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 
 /* ========================= Notas ========================= */
 const CHAVE_NOTAS = "willian_notas";
-function lerNotas() { try { return JSON.parse(localStorage.getItem(CHAVE_NOTAS) || "[]"); } catch { return []; } }
-function salvarNotas() { try { localStorage.setItem(CHAVE_NOTAS, JSON.stringify(estado.notas)); } catch {} }
+const CATEGORIAS_NOTAS = ["Trabalho", "Estudos", "Pessoal", "Ideias", "Geral"];
+const ICONE_CATEGORIA_NOTA = {
+  Trabalho: "#i-config",
+  Estudos: "#i-livro",
+  Pessoal: "#i-usuario",
+  Ideias: "#i-spark",
+  Geral: "#i-canvas"
+};
+
+function lerNotas() {
+  try {
+    const registros = JSON.parse(localStorage.getItem(CHAVE_NOTAS) || "[]");
+    if (!Array.isArray(registros)) throw new TypeError("O formato armazenado não é uma lista.");
+    return registros
+      .filter((nota) => nota && typeof nota === "object")
+      .map((nota) => ({
+        id: String(nota.id || idUnico()),
+        titulo: String(nota.titulo || "").slice(0, 120),
+        texto: String(nota.texto || ""),
+        categoria: CATEGORIAS_NOTAS.includes(nota.categoria) ? nota.categoria : "Geral",
+        etiquetas: Array.isArray(nota.etiquetas) ? nota.etiquetas.map(String).slice(0, 12) : [],
+        fixada: Boolean(nota.fixada),
+        criadaEm: Number(nota.criadaEm || nota.atualizadoEm) || Date.now(),
+        atualizadoEm: Number(nota.atualizadoEm) || Date.now()
+      }));
+  } catch (erro) {
+    console.error("[Notas] Não foi possível ler os dados locais:", erro);
+    toast("As notas salvas estão inválidas e não puderam ser carregadas.");
+    return [];
+  }
+}
+
+function salvarNotas() {
+  try {
+    localStorage.setItem(CHAVE_NOTAS, JSON.stringify(estado.notas));
+    return true;
+  } catch (erro) {
+    console.error("[Notas] Não foi possível salvar:", erro);
+    toast("Não foi possível salvar a nota neste navegador.");
+    return false;
+  }
+}
+
+function normalizarBuscaNota(texto) {
+  return String(texto || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
 function renderNotas() {
   estado.notas = lerNotas();
   const lista = $("notas-lista");
-  if (!estado.notas.length) { lista.innerHTML = `<p class="empty-note">Nenhuma nota. Clique em "Nova nota".</p>`; return; }
-  lista.innerHTML = estado.notas.map(n => `<div class="panel" style="margin-bottom:.75rem"><strong>${escaparHtml(n.titulo)}</strong><p class="muted small">${escaparHtml(n.texto).slice(0,200)}</p><div style="margin-top:.5rem;display:flex;gap:.5rem"><button type="button" class="ghost-btn" data-nota-editar="${n.id}">Editar</button><button type="button" class="ghost-btn danger" data-nota-apagar="${n.id}">Apagar</button></div></div>`).join("");
+  const resumo = $("notas-resumo");
+  if (!lista || !resumo) return;
+
+  const termo = normalizarBuscaNota($("notas-busca").value);
+  const categoria = $("notas-filtro").value;
+  const encontradas = estado.notas
+    .filter((nota) => categoria === "todas" || nota.categoria === categoria)
+    .filter((nota) =>
+      normalizarBuscaNota([nota.titulo, nota.texto, nota.categoria, ...nota.etiquetas].join(" ")).includes(termo)
+    )
+    .sort((a, b) => Number(b.fixada) - Number(a.fixada) || b.atualizadoEm - a.atualizadoEm);
+
+  resumo.innerHTML = `
+    <article class="notes-stat"><span>Notas no espaço</span><strong>${estado.notas.length}</strong></article>
+    <article class="notes-stat"><span>Fixadas</span><strong>${estado.notas.filter((nota) => nota.fixada).length}</strong></article>
+    <article class="notes-stat"><span>Resultados</span><strong>${encontradas.length}</strong></article>`;
+
+  if (!encontradas.length) {
+    lista.innerHTML = `<div class="notes-empty"><span class="notes-empty-icon"><svg class="ico"><use href="#i-canvas" /></svg></span>
+      <strong>${estado.notas.length ? "Nenhuma nota corresponde à busca" : "Seu espaço ainda está vazio"}</strong>
+      <p>${estado.notas.length ? "Tente outra palavra ou categoria." : "Crie uma nota para registrar ideias, decisões ou próximos passos."}</p>
+      ${estado.notas.length ? "" : '<button type="button" class="ghost-btn" data-nota-criar>Escrever a primeira nota</button>'}
+    </div>`;
+    return;
+  }
+
+  lista.innerHTML = encontradas
+    .map((nota) => {
+      const icone = ICONE_CATEGORIA_NOTA[nota.categoria] || ICONE_CATEGORIA_NOTA.Geral;
+      const data = new Date(nota.atualizadoEm);
+      const dataLegivel = Number.isNaN(data.getTime())
+        ? "Data indisponível"
+        : data.toLocaleString("pt-BR", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+      const etiquetas = nota.etiquetas
+        .map((etiqueta) => `<span class="note-tag">#${escaparHtml(etiqueta)}</span>`)
+        .join("");
+      const texto = nota.texto.trim();
+      return `<article class="note-card ${nota.fixada ? "fixada" : ""}">
+        <div class="note-card-top">
+          <span class="note-category"><svg class="ico"><use href="${icone}" /></svg>${escaparHtml(nota.categoria)}</span>
+          <button type="button" class="note-pin ${nota.fixada ? "ativo" : ""}" data-nota-fixar="${escaparHtml(nota.id)}" aria-label="${nota.fixada ? "Desafixar" : "Fixar"} nota" title="${nota.fixada ? "Desafixar nota" : "Fixar nota"}">✦</button>
+        </div>
+        <h2>${escaparHtml(nota.titulo || "Nota sem título")}</h2>
+        <p class="note-preview">${escaparHtml(texto.slice(0, 360) || "Sem conteúdo adicional.")}${texto.length > 360 ? "…" : ""}</p>
+        ${etiquetas ? `<div class="note-tags">${etiquetas}</div>` : ""}
+        <div class="note-card-meta"><span>${dataLegivel}</span><span>${texto.length.toLocaleString("pt-BR")} caracteres</span></div>
+        <footer class="note-card-actions">
+          <button type="button" class="note-action" data-nota-editar="${escaparHtml(nota.id)}"><svg class="ico"><use href="#i-nova" /></svg>Editar</button>
+          <button type="button" class="note-action" data-nota-copiar="${escaparHtml(nota.id)}"><svg class="ico"><use href="#i-copiar" /></svg>Copiar</button>
+          <button type="button" class="note-action note-action-delete" data-nota-apagar="${escaparHtml(nota.id)}" aria-label="Apagar nota"><svg class="ico"><use href="#i-lixeira" /></svg></button>
+        </footer>
+      </article>`;
+    })
+    .join("");
 }
+
+function abrirEditorNota(id = "") {
+  const nota = id ? estado.notas.find((item) => item.id === id) : null;
+  if (id && !nota) return;
+  estado.notaEditandoId = nota?.id || null;
+  $("nota-editor-titulo").textContent = nota ? "Editar nota" : "Nova nota";
+  $("nota-titulo").value = nota?.titulo || "";
+  $("nota-categoria").value = nota?.categoria || "Geral";
+  $("nota-etiquetas").value = nota?.etiquetas?.join(", ") || "";
+  $("nota-texto").value = nota?.texto || "";
+  $("nota-contagem").textContent = `${$("nota-texto").value.length.toLocaleString("pt-BR")} caracteres`;
+  $("nota-editor").hidden = false;
+  $("nota-editor").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  $("nota-titulo").focus();
+}
+
 function novaNota() {
-  const titulo = prompt("Título da nota:");
-  if (!titulo) return;
-  const texto = prompt("Texto da nota:") || "";
-  estado.notas.unshift({ id: idUnico(), titulo, texto, atualizadoEm: Date.now() });
-  salvarNotas();
-  renderNotas();
-  toast("Nota criada.");
+  abrirEditorNota();
 }
-function apagarNota(id) { estado.notas = estado.notas.filter(n => n.id !== id); salvarNotas(); renderNotas(); }
-function editarNota(id) {
-  const nota = estado.notas.find(n => n.id === id);
-  if (!nota) return;
-  const novo = prompt("Texto:", nota.texto);
-  if (novo === null) return;
-  nota.texto = novo;
-  salvarNotas();
+
+function fecharEditorNota() {
+  $("nota-editor").hidden = true;
+  $("form-nota").reset();
+  estado.notaEditandoId = null;
+}
+
+function salvarNotaFormulario(evento) {
+  evento.preventDefault();
+  const titulo = $("nota-titulo").value.trim();
+  const texto = $("nota-texto").value.trim();
+  if (!titulo) {
+    toast("Adicione um título para salvar a nota.");
+    $("nota-titulo").focus();
+    return;
+  }
+  const agora = Date.now();
+  const etiquetas = [...new Set(
+    $("nota-etiquetas").value
+      .split(",")
+      .map((etiqueta) => etiqueta.trim().replace(/^#/, "").slice(0, 32))
+      .filter(Boolean)
+  )].slice(0, 12);
+  const existente = estado.notas.find((nota) => nota.id === estado.notaEditandoId);
+  const nota = {
+    id: existente?.id || idUnico(),
+    titulo,
+    texto,
+    categoria: CATEGORIAS_NOTAS.includes($("nota-categoria").value) ? $("nota-categoria").value : "Geral",
+    etiquetas,
+    fixada: Boolean(existente?.fixada),
+    criadaEm: existente?.criadaEm || agora,
+    atualizadoEm: agora
+  };
+  estado.notas = estado.notas.filter((item) => item.id !== nota.id);
+  estado.notas.unshift(nota);
+  if (!salvarNotas()) return;
+  fecharEditorNota();
   renderNotas();
+  toast(existente ? "Nota atualizada." : "Nota salva.");
+}
+
+function apagarNota(id) {
+  if (!window.confirm("Apagar esta nota? Esta ação não pode ser desfeita.")) return;
+  estado.notas = estado.notas.filter((nota) => nota.id !== id);
+  if (!salvarNotas()) return;
+  renderNotas();
+  toast("Nota apagada.");
+}
+
+function fixarNota(id) {
+  const nota = estado.notas.find((item) => item.id === id);
+  if (!nota) return;
+  nota.fixada = !nota.fixada;
+  nota.atualizadoEm = Date.now();
+  if (!salvarNotas()) return;
+  renderNotas();
+}
+
+async function copiarNota(id) {
+  const nota = estado.notas.find((item) => item.id === id);
+  if (!nota) return;
+  const markdown = [
+    `# ${nota.titulo}`,
+    "",
+    `**Categoria:** ${nota.categoria}`,
+    nota.etiquetas.length ? `**Etiquetas:** ${nota.etiquetas.map((item) => `#${item}`).join(" ")}` : "",
+    "",
+    nota.texto
+  ].filter(Boolean).join("\n");
+  try {
+    await navigator.clipboard.writeText(markdown);
+    toast("Nota copiada.");
+  } catch {
+    toast("Não foi possível copiar a nota.");
+  }
 }
 
 /* ========================= Pomodoro ========================= */
+const CHAVE_POMODORO = "willian_pomodoro";
+const CIRCUNFERENCIA_POMODORO = 2 * Math.PI * 96;
+
 function renderPomodoro() {
+  if (!estado.pomodoro.hydrated) {
+    try {
+      const salvo = JSON.parse(localStorage.getItem(CHAVE_POMODORO) || "null");
+      if (salvo && typeof salvo === "object") {
+        estado.pomodoro.mode = salvo.mode === "pausa" ? "pausa" : "foco";
+        estado.pomodoro.focusMinutes = Math.min(120, Math.max(1, Number(salvo.focusMinutes) || 25));
+        estado.pomodoro.breakMinutes = Math.min(60, Math.max(1, Number(salvo.breakMinutes) || 5));
+        estado.pomodoro.cycles = Math.max(0, Number(salvo.cycles) || 0);
+        estado.pomodoro.remaining = Math.max(0, Number(salvo.remaining) || estado.pomodoro.focusMinutes * 60);
+        if (salvo.running && Number(salvo.endsAt) > Date.now()) {
+          estado.pomodoro.running = true;
+          estado.pomodoro.endsAt = Number(salvo.endsAt);
+          estado.pomodoro.remaining = Math.ceil((estado.pomodoro.endsAt - Date.now()) / 1000);
+          iniciarIntervaloPomodoro();
+        } else if (salvo.running) {
+          estado.pomodoro.running = false;
+          estado.pomodoro.remaining = 0;
+          estado.pomodoro.endsAt = null;
+          concluirPomodoro();
+        }
+      }
+    } catch (erro) {
+      console.error("[Pomodoro] Não foi possível recuperar a sessão:", erro);
+      toast("A sessão anterior do Pomodoro não pôde ser recuperada.");
+    }
+    estado.pomodoro.hydrated = true;
+  }
+  $("pomodoro-foco-min").value = String(estado.pomodoro.focusMinutes);
+  $("pomodoro-pausa-min").value = String(estado.pomodoro.breakMinutes);
   atualizarTimerPomodoro();
 }
+
+function duracaoPomodoroAtual() {
+  return (estado.pomodoro.mode === "foco" ? estado.pomodoro.focusMinutes : estado.pomodoro.breakMinutes) * 60;
+}
+
+function persistirPomodoro() {
+  try {
+    localStorage.setItem(
+      CHAVE_POMODORO,
+      JSON.stringify({
+        running: estado.pomodoro.running,
+        remaining: estado.pomodoro.remaining,
+        endsAt: estado.pomodoro.endsAt,
+        mode: estado.pomodoro.mode,
+        focusMinutes: estado.pomodoro.focusMinutes,
+        breakMinutes: estado.pomodoro.breakMinutes,
+        cycles: estado.pomodoro.cycles
+      })
+    );
+  } catch (erro) {
+    console.error("[Pomodoro] Não foi possível salvar a sessão:", erro);
+    toast("Não foi possível salvar o estado do cronômetro.");
+  }
+}
+
 function atualizarTimerPomodoro() {
   const m = Math.floor(estado.pomodoro.remaining / 60);
   const s = estado.pomodoro.remaining % 60;
-  $("pomodoro-timer").textContent = `${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`;
+  $("pomodoro-timer").textContent = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  const total = duracaoPomodoroAtual();
+  const progresso = Math.min(1, Math.max(0, (total - estado.pomodoro.remaining) / total));
+  const arco = $("pomodoro-progresso");
+  arco.style.strokeDasharray = String(CIRCUNFERENCIA_POMODORO);
+  arco.style.strokeDashoffset = String(CIRCUNFERENCIA_POMODORO * (1 - progresso));
+  arco.setAttribute("aria-label", `${Math.round(progresso * 100)}% da sessão concluída`);
+  $("pomodoro-modo-label").textContent = estado.pomodoro.mode === "foco" ? "SESSÃO DE FOCO" : "PAUSA";
+  $("pomodoro-status").textContent = estado.pomodoro.running
+    ? "Sessão em andamento"
+    : estado.pomodoro.remaining === total
+      ? "Pronto para começar"
+      : "Sessão pausada";
+  $("btn-pomodoro-toggle").querySelector("span").textContent = estado.pomodoro.running
+    ? "Pausar sessão"
+    : estado.pomodoro.mode === "foco"
+      ? "Iniciar foco"
+      : "Iniciar pausa";
+  $("btn-pomodoro-modo").textContent = estado.pomodoro.mode === "foco" ? "Trocar para pausa" : "Trocar para foco";
+  $("pomodoro-ciclos").textContent = `${estado.pomodoro.cycles} ${estado.pomodoro.cycles === 1 ? "ciclo concluído" : "ciclos concluídos"}`;
+  $("pomodoro-proxima").textContent = estado.pomodoro.mode === "foco" ? "Próxima: pausa curta" : "Próxima: foco";
 }
+
+function iniciarIntervaloPomodoro() {
+  if (estado.pomodoro.intervalo) clearInterval(estado.pomodoro.intervalo);
+  estado.pomodoro.intervalo = setInterval(() => {
+    estado.pomodoro.remaining = Math.max(0, Math.ceil((estado.pomodoro.endsAt - Date.now()) / 1000));
+    if (estado.pomodoro.remaining <= 0) concluirPomodoro();
+    else atualizarTimerPomodoro();
+  }, 250);
+}
+
 function togglePomodoro() {
   if (estado.pomodoro.running) {
-    clearInterval(estado.pomodoro.intervalo);
+    estado.pomodoro.remaining = Math.max(0, Math.ceil((estado.pomodoro.endsAt - Date.now()) / 1000));
+    if (estado.pomodoro.intervalo) clearInterval(estado.pomodoro.intervalo);
+    estado.pomodoro.intervalo = null;
     estado.pomodoro.running = false;
-    $("btn-pomodoro-toggle").textContent = "Iniciar";
+    estado.pomodoro.endsAt = null;
+    atualizarTimerPomodoro();
+    persistirPomodoro();
     return;
   }
   estado.pomodoro.running = true;
-  $("btn-pomodoro-toggle").textContent = "Pausar";
-  estado.pomodoro.intervalo = setInterval(() => {
-    estado.pomodoro.remaining -= 1;
-    if (estado.pomodoro.remaining <= 0) {
-      clearInterval(estado.pomodoro.intervalo);
-      estado.pomodoro.running = false;
-      $("btn-pomodoro-toggle").textContent = "Iniciar";
-      estado.pomodoro.mode = estado.pomodoro.mode === "foco" ? "pausa" : "foco";
-      $("btn-pomodoro-modo").textContent = `Modo: ${estado.pomodoro.mode === "foco" ? "Foco" : "Pausa"}`;
-      estado.pomodoro.remaining = estado.pomodoro.mode === "foco" ? 1500 : 300;
-      toast(estado.pomodoro.mode === "foco" ? "Pausa concluída! Hora de focar." : "Foco concluído! Faça uma pausa.");
-    }
-    atualizarTimerPomodoro();
-  }, 1000);
+  estado.pomodoro.endsAt = Date.now() + estado.pomodoro.remaining * 1000;
+  iniciarIntervaloPomodoro();
+  atualizarTimerPomodoro();
+  persistirPomodoro();
 }
+
+function concluirPomodoro() {
+  const modoConcluido = estado.pomodoro.mode;
+  if (estado.pomodoro.intervalo) clearInterval(estado.pomodoro.intervalo);
+  estado.pomodoro.intervalo = null;
+  estado.pomodoro.running = false;
+  estado.pomodoro.endsAt = null;
+  if (modoConcluido === "foco") estado.pomodoro.cycles += 1;
+  estado.pomodoro.mode = modoConcluido === "foco" ? "pausa" : "foco";
+  estado.pomodoro.remaining = duracaoPomodoroAtual();
+  atualizarTimerPomodoro();
+  persistirPomodoro();
+  toast(modoConcluido === "foco" ? "Foco concluído. Hora de fazer uma pausa." : "Pausa concluída. Pronto para focar.");
+}
+
 function resetPomodoro() {
   if (estado.pomodoro.intervalo) clearInterval(estado.pomodoro.intervalo);
+  estado.pomodoro.intervalo = null;
   estado.pomodoro.running = false;
-  estado.pomodoro.remaining = estado.pomodoro.mode === "foco" ? 1500 : 300;
-  $("btn-pomodoro-toggle").textContent = "Iniciar";
+  estado.pomodoro.endsAt = null;
+  estado.pomodoro.remaining = duracaoPomodoroAtual();
   atualizarTimerPomodoro();
+  persistirPomodoro();
 }
+
 function alternarModoPomodoro() {
+  if (estado.pomodoro.intervalo) clearInterval(estado.pomodoro.intervalo);
+  estado.pomodoro.intervalo = null;
+  estado.pomodoro.running = false;
+  estado.pomodoro.endsAt = null;
   estado.pomodoro.mode = estado.pomodoro.mode === "foco" ? "pausa" : "foco";
-  $("btn-pomodoro-modo").textContent = `Modo: ${estado.pomodoro.mode === "foco" ? "Foco" : "Pausa"}`;
-  resetPomodoro();
+  estado.pomodoro.remaining = duracaoPomodoroAtual();
+  atualizarTimerPomodoro();
+  persistirPomodoro();
+}
+
+function aplicarTemposPomodoro() {
+  const foco = Number($("pomodoro-foco-min").value);
+  const pausa = Number($("pomodoro-pausa-min").value);
+  if (!Number.isInteger(foco) || foco < 1 || foco > 120 || !Number.isInteger(pausa) || pausa < 1 || pausa > 60) {
+    toast("Informe foco de 1–120 minutos e pausa de 1–60 minutos.");
+    return;
+  }
+  if (estado.pomodoro.intervalo) clearInterval(estado.pomodoro.intervalo);
+  estado.pomodoro.intervalo = null;
+  estado.pomodoro.running = false;
+  estado.pomodoro.endsAt = null;
+  estado.pomodoro.focusMinutes = foco;
+  estado.pomodoro.breakMinutes = pausa;
+  estado.pomodoro.remaining = duracaoPomodoroAtual();
+  atualizarTimerPomodoro();
+  persistirPomodoro();
+  toast("Tempos do Pomodoro atualizados.");
 }
 
 /* ========================= Finanças ========================= */
-function renderFinancas() {}
+const PRODUTOS_FINANCEIROS = {
+  cdb: { nome: "CDB / RDB", tributacao: "regressiva" },
+  lci: { nome: "LCI", tributacao: "isenta" },
+  lca: { nome: "LCA", tributacao: "isenta" },
+  tesouro: { nome: "Tesouro Selic", tributacao: "regressiva" },
+  prefixado: { nome: "Renda fixa prefixada", tributacao: "regressiva" },
+  poupanca: { nome: "Poupança", tributacao: "isenta" }
+};
+
+function renderTaxasFinancas() {
+  const taxas = estado.financas.taxas;
+  $("fin-selic-atual").textContent = taxas ? `${numeroBr(taxas.selicAnual, 2)}% a.a.` : estado.financas.carregando ? "…" : "Indisponível";
+  $("fin-cdi-atual").textContent = taxas ? `${numeroBr(taxas.cdiAnual, 2)}% a.a.` : estado.financas.carregando ? "…" : "Indisponível";
+  $("fin-selic-data").textContent = taxas ? `Meta em ${taxas.dataSelic || "data não informada"}` : "Série SGS 432";
+  $("fin-cdi-data").textContent = taxas ? `CDI diário de ${taxas.dataCdi || "data não informada"}` : "Série SGS 12";
+  $("fin-taxas-status").textContent = estado.financas.erro
+    ? estado.financas.erro
+    : taxas
+      ? `${taxas.fonte} · consulte a oferta no banco`
+      : "Consultando taxas oficiais no Banco Central…";
+  $("btn-fin-atualizar").disabled = estado.financas.carregando;
+  $("btn-fin-atualizar").classList.toggle("girando", estado.financas.carregando);
+}
+
+async function carregarTaxasFinancas(forcar = false) {
+  if (estado.financas.carregando) return;
+  estado.financas.carregando = true;
+  estado.financas.erro = "";
+  renderTaxasFinancas();
+  try {
+    const resposta = await fetch(`/api/financas/referencias${forcar ? "?forcar=1" : ""}`);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) throw new Error(dados.erro || `Falha ao buscar taxas (HTTP ${resposta.status}).`);
+    estado.financas.taxas = dados;
+  } catch (erro) {
+    estado.financas.erro = erro?.message || "Não foi possível carregar as taxas oficiais.";
+    console.error("[Finanças] Falha ao consultar o Banco Central:", erro);
+    toast(estado.financas.erro);
+  } finally {
+    estado.financas.carregando = false;
+    renderTaxasFinancas();
+  }
+}
+
+function renderFinancas() {
+  renderTaxasFinancas();
+  atualizarCamposProdutoFinancas();
+  renderOpenFinance();
+  if (!estado.financas.taxas && !estado.financas.carregando) carregarTaxasFinancas();
+}
+
+function atualizarCamposProdutoFinancas() {
+  const produto = $("fin-produto").value;
+  const taxa = $("fin-taxa-oferta");
+  const produtoAnterior = taxa.dataset.produto;
+  if (produtoAnterior) estado.financas.taxasUsuario[produtoAnterior] = taxa.value;
+
+  const configuracoes = {
+    cdb: ["Rentabilidade informada pelo banco", "% CDI", "Copie o percentual da oferta (por exemplo, 105% do CDI).", 0, 300, 100],
+    lci: ["Rentabilidade informada pelo banco", "% CDI", "Copie o percentual da LCI no aplicativo ou contrato.", 0, 300, 100],
+    lca: ["Rentabilidade informada pelo banco", "% CDI", "Copie o percentual da LCA no aplicativo ou contrato.", 0, 300, 100],
+    tesouro: ["Spread sobre a Selic meta", "% a.a.", "Informe o ágio ou deságio anual do título; zero usa a Selic meta oficial.", -20, 20, 0],
+    prefixado: ["Taxa anual contratada", "% a.a.", "Use a taxa anual indicada na oferta da instituição.", 0, 100, 12],
+    poupanca: ["Taxa de referência", "% a.a.", "Estimativa pela regra vigente, sem adicionar a TR.", 0, 100, 0]
+  };
+  const [rotulo, unidade, ajuda, minimo, maximo, padrao] = configuracoes[produto] || configuracoes.cdb;
+  $("fin-taxa-campo").hidden = produto === "poupanca";
+  $("fin-taxa-rotulo").textContent = rotulo;
+  $("fin-taxa-unidade").textContent = unidade;
+  $("fin-taxa-ajuda").textContent = ajuda;
+  taxa.min = String(minimo);
+  taxa.max = String(maximo);
+  taxa.value = estado.financas.taxasUsuario[produto] ?? String(padrao);
+  taxa.dataset.produto = produto;
+  if (produto === "tesouro" && $("fin-banco").value === "") $("fin-banco").value = "Tesouro Direto";
+}
+
+function calcularTaxaAnualFinancas(produto, valorTaxa) {
+  const taxas = estado.financas.taxas;
+  if (["cdb", "lci", "lca"].includes(produto)) {
+    if (!taxas) throw new Error("A taxa CDI oficial ainda não está disponível. Tente atualizar as referências.");
+    return (Math.pow(1 + (taxas.cdiDiario * (valorTaxa / 100)) / 100, 252) - 1) * 100;
+  }
+  if (produto === "tesouro") {
+    if (!taxas) throw new Error("A taxa Selic oficial ainda não está disponível. Tente atualizar as referências.");
+    return taxas.selicAnual + valorTaxa;
+  }
+  if (produto === "poupanca") {
+    if (!taxas) throw new Error("A Selic oficial ainda não está disponível para estimar a poupança.");
+    return taxas.selicAnual > 8.5 ? (Math.pow(1.005, 12) - 1) * 100 : taxas.selicAnual * 0.7;
+  }
+  return valorTaxa;
+}
+
+const CHAVE_CONTAS_IMPORTADAS = "willian_finance_statements_";
+
+function chaveContasImportadas() {
+  return `${CHAVE_CONTAS_IMPORTADAS}${estado.usuario?.uid || "local"}`;
+}
+
+function lerContasImportadas() {
+  try {
+    const registros = JSON.parse(localStorage.getItem(chaveContasImportadas()) || "[]");
+    if (!Array.isArray(registros)) throw new TypeError("Os saldos locais não estão em uma lista.");
+    return registros.filter((conta) =>
+      conta &&
+      typeof conta.institution === "string" &&
+      typeof conta.name === "string" &&
+      Number.isFinite(conta.balance) &&
+      /^[A-Z]{3}$/.test(conta.currencyCode)
+    ).slice(0, 100);
+  } catch (erro) {
+    console.error("[Finanças] Não foi possível ler os saldos importados:", erro);
+    estado.openFinance.erro = "Não foi possível carregar os saldos salvos neste navegador.";
+    return [];
+  }
+}
+
+function salvarContasImportadas(contas) {
+  try {
+    localStorage.setItem(chaveContasImportadas(), JSON.stringify(contas.slice(0, 100)));
+    return true;
+  } catch (erro) {
+    console.error("[Finanças] Não foi possível salvar os saldos importados:", erro);
+    estado.openFinance.erro = "Não foi possível salvar os saldos neste navegador. Libere espaço e tente novamente.";
+    return false;
+  }
+}
+
+function renderOpenFinance() {
+  const contas = lerContasImportadas();
+  const total = contas
+    .filter((conta) => conta.currencyCode === "BRL")
+    .reduce((soma, conta) => soma + conta.balance, 0);
+  const instituicoes = new Set(contas.map((conta) => conta.institution));
+  $("fin-openfinance-total").textContent = moedaBr(total);
+  $("fin-openfinance-banks").textContent = contas.length
+    ? `${contas.length} ${contas.length === 1 ? "conta" : "contas"} · ${instituicoes.size} ${instituicoes.size === 1 ? "instituição" : "instituições"}`
+    : "Nenhuma conta importada";
+  $("btn-fin-openfinance-conectar").disabled = estado.openFinance.carregando;
+  $("btn-fin-openfinance-conectar").classList.toggle("carregando", estado.openFinance.carregando);
+
+  const status = $("fin-openfinance-status");
+  status.textContent = estado.openFinance.erro
+    ? estado.openFinance.erro
+    : estado.openFinance.carregando
+      ? "Lendo seu extrato localmente…"
+      : contas.length
+        ? "Saldos armazenados apenas neste navegador. Importe outro extrato para atualizar."
+        : "Importe um extrato OFX ou CSV. O arquivo é lido no navegador e não é enviado a nenhum serviço.";
+
+  const agrupadas = new Map();
+  contas.forEach((conta) => {
+    if (!agrupadas.has(conta.institution)) agrupadas.set(conta.institution, []);
+    agrupadas.get(conta.institution).push(conta);
+  });
+  const lista = $("fin-openfinance-connections");
+  if (!contas.length) {
+    lista.innerHTML = `<div class="finance-openfinance-empty"><span class="finance-openfinance-empty-icon"><svg class="ico"><use href="#i-casa" /></svg></span><strong>Seus dados ficam no seu dispositivo</strong><p>Selecione um extrato OFX ou CSV com coluna Saldo ou Balance. A importação não acessa sua conta bancária.</p></div>`;
+    return;
+  }
+
+  lista.innerHTML = Array.from(agrupadas, ([instituicao, contasInstituicao]) => {
+    const atualizado = contasInstituicao
+      .map((conta) => conta.updatedAt)
+      .filter(Boolean)
+      .sort()
+      .pop();
+    const linhas = contasInstituicao.map((conta) => `
+      <li><span><strong>${escaparHtml(conta.name)}</strong><small>${escaparHtml([conta.type, conta.currencyCode].filter(Boolean).join(" · "))}</small></span>
+      <b>${escaparHtml(moedaBr(conta.balance))}</b></li>`).join("");
+    return `<article class="finance-connection-card">
+      <header><span class="finance-bank-mark"><svg class="ico"><use href="#i-casa" /></svg></span>
+        <div><strong>${escaparHtml(instituicao)}</strong><small>${atualizado ? `Importado em ${escaparHtml(formatarDataHoraBrasil(atualizado))}` : "Extrato local"}</small></div>
+        <button type="button" class="finance-disconnect" data-openfinance-remover="${escaparHtml(instituicao)}" aria-label="Remover saldos de ${escaparHtml(instituicao)}" title="Remover saldos">Remover</button>
+      </header>
+      <ul>${linhas}</ul>
+    </article>`;
+  }).join("");
+}
+
+async function importarExtratoFinanceiro(evento) {
+  const input = evento.currentTarget;
+  const arquivo = input.files?.[0];
+  if (!arquivo) return;
+  if (arquivo.size > 5 * 1024 * 1024) {
+    toast("O arquivo excede o limite de 5 MB.");
+    input.value = "";
+    return;
+  }
+  estado.openFinance.carregando = true;
+  estado.openFinance.erro = "";
+  renderOpenFinance();
+  try {
+    const extrato = interpretarExtratoFinanceiro(await arquivo.text(), arquivo.name);
+    const contasExistentes = lerContasImportadas();
+    const chaveConta = (conta) => [
+      conta.institution,
+      conta.name,
+      conta.type || "",
+      conta.currencyCode
+    ].map((parte) => String(parte).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()).join("|");
+    const porChave = new Map(contasExistentes.map((conta) => [chaveConta(conta), conta]));
+    const atualizado = new Date().toISOString();
+    extrato.forEach((conta) => porChave.set(chaveConta(conta), { ...conta, updatedAt: atualizado }));
+    const contas = Array.from(porChave.values());
+    if (contas.length > 100) throw new Error("O limite local é de 100 contas. Remova alguns saldos antes de importar.");
+    if (!salvarContasImportadas(contas)) throw new Error(estado.openFinance.erro);
+    estado.openFinance.erro = "";
+    toast(`${extrato.length} ${extrato.length === 1 ? "conta importada" : "contas importadas"} com sucesso.`);
+  } catch (erro) {
+    estado.openFinance.erro = erro?.message || "Não foi possível importar este extrato.";
+    console.error("[Finanças] Falha ao importar extrato:", erro);
+    toast(estado.openFinance.erro);
+  } finally {
+    estado.openFinance.carregando = false;
+    input.value = "";
+    renderOpenFinance();
+  }
+}
+
+function removerSaldosInstituicao(instituicao) {
+  if (!window.confirm(`Remover os saldos importados de ${instituicao}?`)) return;
+  const restantes = lerContasImportadas().filter((conta) => conta.institution !== instituicao);
+  if (!salvarContasImportadas(restantes)) {
+    toast(estado.openFinance.erro);
+    renderOpenFinance();
+    return;
+  }
+  estado.openFinance.erro = "";
+  renderOpenFinance();
+  toast(`Saldos de ${instituicao} removidos.`);
+}
+
+function simularInvestimento(evento) {
+  evento.preventDefault();
+  const produto = $("fin-produto").value;
+  const banco = $("fin-banco").value;
+  const tipo = PRODUTOS_FINANCEIROS[produto];
+  const resultado = $("fin-investimento-resultado");
+  if (!tipo) {
+    resultado.innerHTML = `<p class="finance-error" role="alert">Selecione uma aplicação válida.</p>`;
+    return;
+  }
+
+  try {
+    const taxaAnual = calcularTaxaAnualFinancas(produto, Number($("fin-taxa-oferta").value));
+    const simulacao = simularRendaFixa({
+      capitalInicial: Number($("fin-capital-inicial").value),
+      aporteMensal: Number($("fin-aporte-mensal").value),
+      meses: Number($("fin-prazo-meses").value),
+      taxaAnual,
+      tributacao: tipo.tributacao
+    });
+    const impostoTotal = simulacao.impostoIR + simulacao.impostoIOF;
+    const parteRendimento = simulacao.saldoLiquido
+      ? Math.min(100, Math.max(0, (simulacao.rendimentoLiquido / simulacao.saldoLiquido) * 100))
+      : 0;
+    const taxaRotulo = produto === "cdb" || produto === "lci" || produto === "lca"
+      ? `${numeroBr(Number($("fin-taxa-oferta").value), 2)}% do CDI`
+      : produto === "tesouro"
+        ? `Selic meta ${numeroBr(estado.financas.taxas.selicAnual, 2)}% ${Number($("fin-taxa-oferta").value) >= 0 ? "+" : ""}${numeroBr(Number($("fin-taxa-oferta").value), 2)} p.p.`
+        : produto === "poupanca"
+          ? "Regra da poupança, sem TR"
+          : `${numeroBr(taxaAnual, 2)}% a.a.`;
+
+    resultado.innerHTML = `
+      <div class="finance-result-heading">
+        <div><span class="finance-result-kicker">CENÁRIO ESTIMADO</span><h3>${escaparHtml(tipo.nome)} · ${escaparHtml(banco || "Instituição não informada")}</h3></div>
+        <span class="finance-result-rate">${numeroBr(taxaAnual, 2)}% a.a. efetivos</span>
+      </div>
+      <div class="finance-result-grid">
+        <article class="finance-result-main"><span>Saldo líquido estimado</span><strong>${moedaBr(simulacao.saldoLiquido)}</strong><small>Após impostos estimados</small></article>
+        <article><span>Total investido</span><strong>${moedaBr(simulacao.totalInvestido)}</strong></article>
+        <article><span>Rendimento líquido</span><strong>${moedaBr(simulacao.rendimentoLiquido)}</strong></article>
+        <article><span>IR + IOF estimados</span><strong>${moedaBr(impostoTotal)}</strong></article>
+      </div>
+      <div class="finance-result-bar" role="img" aria-label="Rendimento líquido representa ${numeroBr(parteRendimento, 1)}% do saldo">
+        <span style="width:${parteRendimento.toFixed(2)}%"></span>
+      </div>
+      <p class="finance-result-foot">${escaparHtml(taxaRotulo)} · ${Number($("fin-prazo-meses").value)} meses · aportes no fim de cada mês. Imposto de renda: ${moedaBr(simulacao.impostoIR)}; IOF: ${moedaBr(simulacao.impostoIOF)}.</p>`;
+  } catch (erro) {
+    resultado.innerHTML = `<p class="finance-error" role="alert">${escaparHtml(erro?.message || "Não foi possível calcular esta simulação.")}</p>`;
+  }
+}
+
 function abrirFinTool(chave) {
   const meta = chave === "juros" ? { titulo: "Juros compostos", eyebrow: "Investimento" } : { titulo: "Parcela (PMT)", eyebrow: "Financiamento" };
   $("fin-titulo").textContent = meta.titulo;
@@ -5313,6 +6320,7 @@ function ligarEventos() {
     const sugestao = evento.target.closest("[data-estudo]");
     if (sugestao) pedirEstudo(sugestao.dataset.estudo);
   });
+  $("estudos-busca").addEventListener("input", filtrarEstudos);
 
   $("btn-estudos-copiar").addEventListener("click", () => {
     copiarTexto(markdownCardEstudos(), $("btn-estudos-copiar"));
@@ -5747,27 +6755,27 @@ function ligarEventos() {
     }
     const acao = evento.target.closest("[data-studio-acao]")?.dataset.studioAcao;
     if (!acao) return;
+    if (acao === "cancelar") {
+      cancelarEstudio();
+      return;
+    }
     if (acao === "variacao") {
       const ultimo = estado.estudioUltimo;
       if (ultimo?.prompt) {
+        estado.anexos = (ultimo.anexos || []).map((anexo) => ({ ...anexo }));
+        renderAnexos();
         $("studio-input").value = ultimo.prompt;
         ajustarAlturaStudio();
         gerarImagemEstudio(ultimo.prompt);
       }
       return;
     }
-    if (acao === "abrir-imagem") {
-      const url = estado.estudioUltimo?.url;
-      if (/^data:image\//i.test(url || "")) {
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "willian-imagem-gerada.png";
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      } else if (url) {
-        window.open(url, "_blank", "noopener");
-      }
+    if (acao === "baixar-imagem") {
+      baixarImagemPng(estado.estudioUltimo?.url);
+      return;
+    }
+    if (acao === "copiar-prompt") {
+      copiarTexto(estado.estudioUltimo?.prompt || "");
       return;
     }
     if (acao === "copiar") {
@@ -5864,6 +6872,16 @@ function ligarEventos() {
       apagarCriacao(apagar.dataset.bibApagar);
       return;
     }
+    const copiar = evento.target.closest("[data-bib-copy]");
+    if (copiar) {
+      copiarCriacao(copiar.dataset.bibCopy);
+      return;
+    }
+    const baixar = evento.target.closest("[data-bib-download]");
+    if (baixar) {
+      baixarCriacao(baixar.dataset.bibDownload);
+      return;
+    }
     const abrir = evento.target.closest("[data-bib-abrir]");
     if (abrir) abrirCriacao(abrir.dataset.bibAbrir);
   });
@@ -5871,22 +6889,50 @@ function ligarEventos() {
   // Notas
   $("btn-nota-nova")?.addEventListener("click", novaNota);
   $("notas-lista")?.addEventListener("click", (e) => {
+    const criar = e.target.closest("[data-nota-criar]");
+    if (criar) { novaNota(); return; }
     const editar = e.target.closest("[data-nota-editar]");
-    if (editar) { editarNota(editar.dataset.notaEditar); return; }
+    if (editar) { abrirEditorNota(editar.dataset.notaEditar); return; }
+    const copiar = e.target.closest("[data-nota-copiar]");
+    if (copiar) { copiarNota(copiar.dataset.notaCopiar); return; }
+    const fixar = e.target.closest("[data-nota-fixar]");
+    if (fixar) { fixarNota(fixar.dataset.notaFixar); return; }
     const apagar = e.target.closest("[data-nota-apagar]");
     if (apagar) apagarNota(apagar.dataset.notaApagar);
   });
+  $("form-nota")?.addEventListener("submit", salvarNotaFormulario);
+  $("btn-nota-fechar")?.addEventListener("click", fecharEditorNota);
+  $("btn-nota-cancelar")?.addEventListener("click", fecharEditorNota);
+  $("nota-texto")?.addEventListener("input", () => {
+    $("nota-contagem").textContent = `${$("nota-texto").value.length.toLocaleString("pt-BR")} caracteres`;
+  });
+  $("notas-busca")?.addEventListener("input", renderNotas);
+  $("notas-filtro")?.addEventListener("change", renderNotas);
 
   // Pomodoro
   $("btn-pomodoro-toggle")?.addEventListener("click", togglePomodoro);
   $("btn-pomodoro-reset")?.addEventListener("click", resetPomodoro);
   $("btn-pomodoro-modo")?.addEventListener("click", alternarModoPomodoro);
+  $("btn-pomodoro-aplicar")?.addEventListener("click", aplicarTemposPomodoro);
 
   // Finanças
   document.querySelectorAll("[data-fin]").forEach((tile) => {
     tile.addEventListener("click", () => abrirFinTool(tile.dataset.fin));
   });
   $("btn-fin-fechar")?.addEventListener("click", fecharFinTool);
+  $("btn-fin-atualizar")?.addEventListener("click", () => carregarTaxasFinancas(true));
+  $("btn-fin-openfinance-conectar")?.addEventListener("click", () => $("input-openfinance-extrato")?.click());
+  $("input-openfinance-extrato")?.addEventListener("change", importarExtratoFinanceiro);
+  $("fin-openfinance-connections")?.addEventListener("click", (evento) => {
+    const remover = evento.target.closest("[data-openfinance-remover]");
+    if (remover) removerSaldosInstituicao(remover.dataset.openfinanceRemover);
+  });
+  $("form-fin-investimento")?.addEventListener("submit", simularInvestimento);
+  $("fin-produto")?.addEventListener("change", atualizarCamposProdutoFinancas);
+  $("fin-taxa-oferta")?.addEventListener("input", (evento) => {
+    const produto = evento.currentTarget.dataset.produto;
+    if (produto) estado.financas.taxasUsuario[produto] = evento.currentTarget.value;
+  });
   $("fin-corpo")?.addEventListener("input", atualizarFin);
   $("fin-corpo")?.addEventListener("change", atualizarFin);
 

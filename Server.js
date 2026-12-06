@@ -8,7 +8,12 @@ import {
   obterConfiguracaoGeminiLive
 } from "./APIS/GeminiLive/GeminiLiveServer.js";
 import { enviarChatGeminiServidor } from "./APIS/GeminiLive/GeminiChatServer.js";
-import { pesquisarWebProfunda, montarInstrucaoPesquisaWeb } from "./APIS/WebSearch/WebSearchServer.js";
+import {
+  pesquisarWebProfunda,
+  montarInstrucaoPesquisaShopping,
+  montarInstrucaoPesquisaWeb
+} from "./APIS/WebSearch/WebSearchServer.js";
+import { buscarTaxasBCB } from "./APIS/Finance/FinanceServer.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -595,11 +600,14 @@ async function executarChatUnoRouter(reqBody, rota, env, resSse = null) {
   };
 }
 
-async function executarImagemUnoRouter(reqBody, env) {
+const MODELO_NANO_BANANA = "gemini-2.5-flash-image";
+const MODELO_IMAGEM_GRATUITO_PADRAO = "agnes-image-2.5-flash:free";
+
+async function executarImagemUnoRouter(reqBody, env, signal) {
   const baseUrl = (env.VITE_UNOROUTER_BASE_URL || "https://api.unorouter.com/v1").replace(/\/+$/, "");
   const apiKey = (env.VITE_UNOROUTER_API_KEY || "").trim();
   if (!apiKey) {
-    throw Object.assign(new Error("VITE_UNOROUTER_API_KEY não configurada no .env."), { status: 500 });
+    throw Object.assign(new Error("VITE_UNOROUTER_API_KEY não configurada no .env."), { status: 503 });
   }
 
   const prompt = String(reqBody.prompt || "").trim();
@@ -607,6 +615,9 @@ async function executarImagemUnoRouter(reqBody, env) {
     throw Object.assign(new Error("O campo 'prompt' é obrigatório."), { status: 400 });
   }
   const modelo = String(reqBody.model || "agnes-image-2.5-flash:free").trim();
+  if (!modelo.endsWith(":free")) {
+    throw Object.assign(new Error("A rota UnoRouter aceita somente modelos identificados como :free."), { status: 400 });
+  }
   const largura = Math.min(2048, Math.max(256, Number(reqBody.width) || 1024));
   const altura = Math.min(2048, Math.max(256, Number(reqBody.height) || 1024));
 
@@ -620,9 +631,10 @@ async function executarImagemUnoRouter(reqBody, env) {
       },
       body: JSON.stringify({ model: modelo, prompt, n: 1, size: `${largura}x${altura}` }),
       // Reserva tempo para o fallback dentro do maxDuration de 60s da Vercel
-      signal: AbortSignal.timeout(32000)
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(32000)]) : AbortSignal.timeout(32000)
     });
   } catch (erroFetch) {
+    if (signal?.aborted) throw erroFetch;
     if (erroFetch?.name === "TimeoutError" || erroFetch?.name === "AbortError") {
       throw Object.assign(
         new Error("A UnoRouter demorou demais para gerar a imagem. Tente novamente ou escolha um modelo Agnes, que é mais rápido."),
@@ -666,15 +678,108 @@ async function executarImagemUnoRouter(reqBody, env) {
   };
 }
 
+function decodificarImagemReferencia(anexo) {
+  const mime = String(anexo?.mime || "").toLowerCase();
+  const dataUrl = String(anexo?.dataUrl || "");
+  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/=]+)$/i);
+  if (!match || match[1].toLowerCase() !== mime) {
+    throw Object.assign(new Error("Uma imagem de referência tem formato inválido. Use PNG, JPEG ou WebP."), { status: 400 });
+  }
+  const bytes = Buffer.from(match[2], "base64");
+  if (!bytes.length || bytes.length > 2 * 1024 * 1024) {
+    throw Object.assign(new Error("Cada imagem de referência deve ter até 2 MB."), { status: 413 });
+  }
+  return { mime, data: bytes.toString("base64") };
+}
+
+async function executarImagemNanoBanana(reqBody, env, signal) {
+  if (env.NANO_BANANA_ENABLED !== "true" || !String(env.GEMINI_IMAGE_API_KEY || "").trim()) {
+    throw Object.assign(
+      new Error("Nano Banana está desativado. Configure NANO_BANANA_ENABLED=true e GEMINI_IMAGE_API_KEY no servidor; o modelo pode gerar cobrança."),
+      { status: 503, codigo: "nano_banana_nao_configurado" }
+    );
+  }
+  const prompt = String(reqBody.prompt || "").trim();
+  if (!prompt) {
+    throw Object.assign(new Error("O campo 'prompt' é obrigatório."), { status: 400 });
+  }
+  const referencias = Array.isArray(reqBody.referenceImages) ? reqBody.referenceImages : [];
+  if (referencias.length > 6) {
+    throw Object.assign(new Error("Envie no máximo 6 imagens de referência."), { status: 400 });
+  }
+  const aspectRatio = String(reqBody.aspectRatio || "1:1");
+  if (!["1:1", "16:9", "9:16", "4:3"].includes(aspectRatio)) {
+    throw Object.assign(new Error("A proporção solicitada não é suportada."), { status: 400 });
+  }
+
+  const parts = [{ text: prompt }];
+  for (const anexo of referencias) {
+    const imagem = decodificarImagemReferencia(anexo);
+    parts.push({ inline_data: { mime_type: imagem.mime, data: imagem.data } });
+  }
+
+  let resposta;
+  try {
+    const timeoutSignal = AbortSignal.timeout(45000);
+    resposta = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${MODELO_NANO_BANANA}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": String(env.GEMINI_IMAGE_API_KEY).trim()
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: {
+            responseModalities: ["TEXT", "IMAGE"],
+            imageConfig: { aspectRatio }
+          }
+        }),
+        signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+      }
+    );
+  } catch (erroFetch) {
+    if (signal?.aborted) throw erroFetch;
+    if (erroFetch?.name === "TimeoutError" || erroFetch?.name === "AbortError") {
+      throw Object.assign(new Error("Nano Banana demorou demais para gerar a imagem. Tente novamente."), { status: 504 });
+    }
+    throw erroFetch;
+  }
+
+  const dados = await resposta.json().catch(() => ({}));
+  if (!resposta.ok) {
+    const mensagem = dados?.error?.message || `Erro na API Gemini (HTTP ${resposta.status}).`;
+    throw Object.assign(new Error(mensagem), { status: resposta.status, codigo: dados?.error?.status || "" });
+  }
+
+  const partes = dados?.candidates?.[0]?.content?.parts || [];
+  const imagem = partes.find((parte) => parte?.inlineData?.data || parte?.inline_data?.data);
+  const inlineData = imagem?.inlineData || imagem?.inline_data;
+  if (!inlineData?.data) {
+    throw Object.assign(new Error("Nano Banana não retornou uma imagem. Tente ajustar o prompt."), { status: 502 });
+  }
+  const mime = /^image\/(?:png|jpeg|webp)$/i.test(inlineData.mimeType || inlineData.mime_type)
+    ? inlineData.mimeType || inlineData.mime_type
+    : "image/png";
+  return {
+    provedor: "Google Gemini",
+    modelo: MODELO_NANO_BANANA,
+    url: `data:${mime};base64,${inlineData.data}`,
+    urlPersistivel: false
+  };
+}
+
 function erroPermiteFallbackImagem(erro) {
   if (!erro) return false;
+  if (erro.codigo === "nano_banana_nao_configurado" || erro.name === "AbortError") return false;
   if (["own_purpose_objected", "consent_required", "consent_business"].includes(erro.codigo)) {
     return false;
   }
-  return [403, 502, 503, 504].includes(erro.status);
+  return [403, 429, 502, 503, 504].includes(erro.status);
 }
 
-async function executarImagemPollinations(reqBody) {
+async function executarImagemPollinations(reqBody, signal) {
   const prompt = String(reqBody.prompt || "").trim();
   if (!prompt) return null;
   const largura = Math.min(1280, Math.max(256, Number(reqBody.width) || 1024));
@@ -683,37 +788,72 @@ async function executarImagemPollinations(reqBody) {
   const url =
     "https://image.pollinations.ai/prompt/" +
     encodeURIComponent(prompt.slice(0, 1800)) +
-    `?width=${largura}&height=${altura}&seed=${seed}&nologo=true&model=flux`;
+    `?width=${largura}&height=${altura}&seed=${seed}&nologo=true&model=z-image`;
 
   // O limite anônimo do Pollinations é por IP (1 imagem a cada 45s). Se o IP do
   // servidor estiver esgotado, devolvemos a URL mesmo assim: o navegador baixa a
   // imagem pelo IP do próprio usuário, que costuma ter cota livre.
   let verificado = false;
   try {
-    const resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    const timeoutSignal = AbortSignal.timeout(15000);
+    const resp = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal });
     const tipo = resp.headers.get("content-type") || "";
     if (resp.ok && tipo.startsWith("image/")) {
       await resp.arrayBuffer().catch(() => null);
       verificado = true;
+    } else if (resp.status !== 429 && ![502, 503, 504].includes(resp.status)) {
+      throw Object.assign(
+        new Error(`Pollinations recusou a geração da imagem (HTTP ${resp.status}).`),
+        { status: 502, codigo: "pollinations_rejected" }
+      );
     }
-  } catch {
+  } catch (erro) {
+    if (signal?.aborted) throw erro;
+    if (erro.codigo === "pollinations_rejected") throw erro;
     // Sem verificação: deixa o navegador tentar carregar a URL direta
   }
 
-  return { provedor: "Pollinations", modelo: "flux", url, urlPersistivel: true, verificado };
+  return { provedor: "Pollinations", modelo: "z-image", url, urlPersistivel: true, verificado };
 }
 
-async function gerarImagemComFallback(reqBody, env) {
+async function gerarImagemGratuitaComFallback(reqBody, env, signal) {
   try {
-    return await executarImagemUnoRouter(reqBody, env);
+    return await executarImagemUnoRouter(reqBody, env, signal);
   } catch (erroUno) {
+    if (signal?.aborted) throw erroUno;
     if (!erroPermiteFallbackImagem(erroUno)) throw erroUno;
-    const alternativa = await executarImagemPollinations(reqBody);
+    const alternativa = await executarImagemPollinations(reqBody, signal);
     if (!alternativa) throw erroUno;
     console.log(
       `[imagem] UnoRouter indisponível (${erroUno.status || "erro"}); fallback Pollinations (${alternativa.verificado ? "verificado" : "direto no navegador"}).`
     );
     return alternativa;
+  }
+}
+
+async function gerarImagemComFallback(reqBody, env, signal) {
+  if (String(reqBody.model || "") !== MODELO_NANO_BANANA) {
+    return gerarImagemGratuitaComFallback(reqBody, env, signal);
+  }
+  try {
+    return await executarImagemNanoBanana(reqBody, env, signal);
+  } catch (erroNano) {
+    if (signal?.aborted || reqBody.referenceImages?.length || !erroPermiteFallbackImagem(erroNano)) {
+      throw erroNano;
+    }
+    try {
+      const resultado = await gerarImagemGratuitaComFallback(
+        { ...reqBody, model: MODELO_IMAGEM_GRATUITO_PADRAO },
+        env,
+        signal
+      );
+      return { ...resultado, fallback: true };
+    } catch (erroFallback) {
+      throw Object.assign(
+        new Error(`Nano Banana falhou: ${erroNano.message} O fallback gratuito também falhou: ${erroFallback.message}`),
+        { status: erroFallback.status || erroNano.status || 502, codigo: erroNano.codigo || "" }
+      );
+    }
   }
 }
 
@@ -1081,18 +1221,45 @@ async function tratarRotasApi(req, res, urlObj, env) {
         enviarJson(res, 400, { erro: "O campo 'prompt' é obrigatório." });
         return true;
       }
+      const shopping =
+        corpo.shopping && typeof corpo.shopping === "object" && !Array.isArray(corpo.shopping)
+          ? corpo.shopping
+          : null;
+      let pesquisa = null;
+      let systemInstruction = corpo.systemInstruction;
+      if (shopping && corpo.webSearch) {
+        pesquisa = await pesquisarWebProfunda(corpo.prompt, { maxPaginas: 6, shopping });
+        systemInstruction = montarInstrucaoPesquisaShopping(
+          pesquisa.contextoWeb,
+          systemInstruction,
+          shopping
+        );
+      }
       const resultado = await enviarChatGeminiServidor({
         prompt: corpo.prompt,
         historico: corpo.history,
-        systemInstruction: corpo.systemInstruction,
+        systemInstruction,
         reasoningLevel: corpo.reasoningLevel,
         attachments: corpo.attachments,
-        webSearch: Boolean(corpo.webSearch),
+        webSearch: Boolean(corpo.webSearch && !shopping),
         env
       });
-      enviarJson(res, 200, resultado);
+      enviarJson(res, 200, {
+        ...resultado,
+        ...(pesquisa ? { fontes: pesquisa.fontes, buscasWeb: pesquisa.buscasWeb } : {})
+      });
     } catch (erro) {
       enviarJson(res, erro.status || 500, { erro: erro.message || "Falha ao conversar com o Gemini." });
+    }
+    return true;
+  }
+
+  if (req.method === "GET" && pathname === "/api/financas/referencias") {
+    try {
+      const taxas = await buscarTaxasBCB({ forcar: urlObj.searchParams.get("forcar") === "1" });
+      enviarJson(res, 200, taxas);
+    } catch (erro) {
+      enviarJson(res, 502, { erro: erro.message || "Não foi possível consultar as taxas do Banco Central." });
     }
     return true;
   }
@@ -1181,6 +1348,10 @@ async function tratarRotasApi(req, res, urlObj, env) {
 
       const rota = resolverModeloExecucao(model, prompt, reasoningLevel);
       const usarWebSearch = Boolean(corpo.webSearch);
+      const shopping =
+        corpo.shopping && typeof corpo.shopping === "object" && !Array.isArray(corpo.shopping)
+          ? corpo.shopping
+          : null;
 
       if (emModoStream) {
         res.writeHead(200, {
@@ -1192,7 +1363,10 @@ async function tratarRotasApi(req, res, urlObj, env) {
 
       let pesquisa = null;
       if (usarWebSearch) {
-        pesquisa = await pesquisarWebProfunda(prompt, { maxPaginas: 4 });
+        pesquisa = await pesquisarWebProfunda(prompt, {
+          maxPaginas: shopping ? 6 : 4,
+          shopping: shopping || undefined
+        });
         if (emModoStream) {
           enviarEventoSse(res, {
             fase: "fontes_prontas",
@@ -1200,7 +1374,9 @@ async function tratarRotasApi(req, res, urlObj, env) {
             buscasWeb: pesquisa.buscasWeb
           });
         }
-        corpo.systemInstruction = montarInstrucaoPesquisaWeb(pesquisa.contextoWeb, corpo.systemInstruction);
+        corpo.systemInstruction = shopping
+          ? montarInstrucaoPesquisaShopping(pesquisa.contextoWeb, corpo.systemInstruction, shopping)
+          : montarInstrucaoPesquisaWeb(pesquisa.contextoWeb, corpo.systemInstruction);
         corpo.maxTokens = corpo.maxTokens || 6144;
         if (corpo.temperature == null) corpo.temperature = 0.45;
       }
@@ -1240,16 +1416,23 @@ async function tratarRotasApi(req, res, urlObj, env) {
   }
 
   if (req.method === "POST" && pathname === "/api/imagem") {
+    const controlador = new AbortController();
+    req.once("aborted", () => controlador.abort());
+    res.once("close", () => {
+      if (!res.writableEnded) controlador.abort();
+    });
     try {
       const corpo = await lerCorpoJson(req);
-      const resultado = await gerarImagemComFallback(corpo, env);
+      const resultado = await gerarImagemComFallback(corpo, env, controlador.signal);
       enviarJson(res, 200, resultado);
     } catch (err) {
-      enviarJson(res, err.status || 500, {
-        erro: err.message || "Erro ao gerar imagem.",
-        codigo: err.codigo || "",
-        link: err.link || ""
-      });
+      if (!controlador.signal.aborted && !res.destroyed) {
+        enviarJson(res, err.status || 500, {
+          erro: err.message || "Erro ao gerar imagem.",
+          codigo: err.codigo || "",
+          link: err.link || ""
+        });
+      }
     }
     return true;
   }
@@ -1339,4 +1522,4 @@ if (!EM_VERCEL) {
   });
 }
 
-export { tratarRequisicao };
+export { tratarRequisicao, executarImagemNanoBanana, gerarImagemComFallback };

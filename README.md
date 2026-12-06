@@ -97,7 +97,7 @@ O WillIAn combina um front-end leve, um servidor **Node.js sem dependências** e
 | **Estudos** | Mais de 70 matérias com planos de estudo, resumos e exercícios gerados pela IA |
 | **Aula de música** | Aula de violão para iniciante com cifra, letra, diagramas de acordes e ritmo em flechas — e um professor de violão por voz que escuta o instrumento |
 | **Estúdio IA** | Imagens, código, tradução, reescrita, resumo, e-mail, flashcards, quiz, revisão gramatical e comparação de produtos |
-| **Notas, Pomodoro e Finanças** | Bloco de notas, timer de foco e calculadoras financeiras |
+| **Notas, Pomodoro e Finanças** | Notas locais com categorias e etiquetas, timer configurável e simulador de renda fixa |
 | **Voz ao vivo** | Conversa por voz em tempo real com o Gemini Live, direto no navegador |
 | **Anexos** | Arquivos, imagens, trechos de código e um Canvas para escrever em markdown |
 
@@ -147,8 +147,10 @@ Não é necessário executar `npm install`: o projeto não possui dependências 
 | `VITE_FIREBASE_APP_ID` | Para login | App ID do Firebase |
 | `VITE_FIREBASE_MEASUREMENT_ID` | Opcional | ID de métricas do Firebase |
 | `VITE_UNOROUTER_BASE_URL` | Chat | Endpoint da UnoRouter (padrão: `https://api.unorouter.com/v1`) |
-| `VITE_UNOROUTER_API_KEY` | Chat | Chave da UnoRouter (modelos gratuitos `:free`) |
+| `VITE_UNOROUTER_API_KEY` | Chat e imagens | Chave da UnoRouter (modelos gratuitos `:free`) |
 | `GEMINI_API_KEY` | Voz | Chave da API Gemini (usada **somente no servidor**) |
+| `NANO_BANANA_ENABLED` | Opcional | Ativa explicitamente a integração paga de imagem quando definido como `true` |
+| `GEMINI_IMAGE_API_KEY` | Opcional | Chave Gemini separada, usada apenas pelo servidor para o Nano Banana |
 | `GEMINI_LIVE_MODEL` | Opcional | Modelo de voz (padrão: `gemini-3.8-live`) |
 | `GEMINI_LIVE_VOICE` | Opcional | Voz do assistente (padrão: `Aoede`) |
 | `GEMINI_CHAT_MODEL` | Opcional | Modelo de chat do Gemini no servidor |
@@ -166,12 +168,14 @@ VITE_FIREBASE_APP_ID=
 VITE_UNOROUTER_BASE_URL=https://api.unorouter.com/v1
 VITE_UNOROUTER_API_KEY=
 GEMINI_API_KEY=
+NANO_BANANA_ENABLED=false
+GEMINI_IMAGE_API_KEY=
 PORT=4145
 ```
 
-As variáveis do Firebase e `VITE_UNOROUTER_BASE_URL` são configurações públicas necessárias ao front-end; mantenha as chaves privadas, como `VITE_UNOROUTER_API_KEY` e `GEMINI_API_KEY`, apenas no servidor.
+As variáveis do Firebase e `VITE_UNOROUTER_BASE_URL` são configurações públicas necessárias ao front-end; mantenha chaves e segredos privados, como `VITE_UNOROUTER_API_KEY`, `GEMINI_API_KEY` e `GEMINI_IMAGE_API_KEY`, apenas no servidor. Os saldos financeiros podem ser importados por arquivos OFX ou CSV e ficam no armazenamento local do navegador; não há conexão automática com bancos nem envio do extrato a um serviço. O Nano Banana só é chamado com `NANO_BANANA_ENABLED=true`, além da chave própria, e pode gerar cobrança. A documentação oficial informa que `gemini-2.5-flash-image` não tem nível gratuito e custa cerca de US$ 0,039 por imagem: [preços](https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash-image).
 
-Sem Firebase, o WillIAn continua funcionando pelo **modo local** (sem conta). Sem a chave da UnoRouter, o chat não gera respostas.
+Sem Firebase, o WillIAn continua funcionando pelo **modo local** (sem conta). Sem a chave da UnoRouter, o chat não gera respostas; a geração de imagens tenta usar o fallback Pollinations Z-Image, sujeito à disponibilidade e aos limites do provedor.
 
 ---
 
@@ -259,9 +263,13 @@ Na tela inicial, os modos e as ferramentas do Estúdio IA aparecem juntos em um 
 | **Estúdio IA** | Abre a área de criação; os cards individuais do carrossel selecionam a ferramenta |
 | **Notas** | Bloco de notas salvo no navegador |
 | **Pomodoro** | Timer de foco e pausa |
-| **Finanças** | Juros compostos e parcelas |
+| **Finanças** | Juros compostos, parcelas e simulação de CDB, LCI, LCA, Tesouro Selic, prefixado e poupança |
 
 A **Aula de música** é aberta pelo chip **Música** dentro de **Estudos → Idiomas e Cultura**. O carrossel também reúne as ferramentas do Estúdio IA, como imagens, código, tradução, reescrita, resumo, e-mail, flashcards, quiz, gramática e shopping.
+
+O simulador financeiro consulta Selic meta e CDI no Banco Central. Para CDB, LCI e LCA, informe o percentual do CDI oferecido pela instituição; a estimativa de impostos, custos e rentabilidade não substitui a oferta nem constitui recomendação financeira.
+
+Em **Finanças**, use **Importar extrato** para abrir um arquivo OFX com saldo `LEDGERBAL/BALAMT` ou CSV com coluna `Saldo`/`Balance`. O parser aceita CSV separado por ponto e vírgula, vírgula ou tabulação; quando presentes, use colunas `Instituição`/`Banco`, `Conta`, `Tipo` e `Moeda`. A leitura e o armazenamento ocorrem somente no navegador; cada nova importação atualiza as contas correspondentes e não há conexão bancária automática. Os dados podem ser removidos pelo botão **Remover** de cada instituição.
 
 No celular, o carrossel continua em uma única linha horizontal; use o botão de menu (☰) para abrir e fechar a barra lateral.
 
@@ -322,11 +330,11 @@ No Canvas você pode **Copiar** o conteúdo ou usar **Usar no chat** para enviá
 
 Selecione uma ferramenta no carrossel da tela inicial. Cada uma tem exemplos, opções próprias e um campo de entrada adequado à tarefa. O botão de anexos do Estúdio também permite enviar arquivos, abrir a ferramenta **Criar código** ou usar o **Canvas**.
 
-- **Imagens:** descreva a imagem e escolha proporção e estilo.
+- **Imagens:** escolha proporção, estilo, qualidade e variação. Os modelos gratuitos da UnoRouter permanecem como padrão; o Nano Banana é opcional, exige ativação e chave no servidor, pode gerar cobrança e aceita fotos de referência.
 - **Código:** descreva o que quer criar, explicar, corrigir ou revisar; também pode anexar arquivos de referência.
 - **Tradutor, Reescritor, Resumidor, E-mail e Gramática:** informe o texto ou contexto e ajuste idioma, tom, formato ou estilo.
 - **Flashcards e Quiz:** escolha quantidade e nível/dificuldade; responda aos cartões ou às perguntas para acompanhar o resultado.
-- **Shopping:** descreva o produto, escolha lojas e foco da comparação. A ferramenta consulta a web e mostra fontes disponíveis.
+- **Shopping:** descreva o produto, escolha Mercado Livre, Amazon, Americanas, Magazine Luiza ou todas as lojas e priorize custo-benefício, menor preço ou avaliação. A busca consulta páginas dessas lojas, compara apenas dados encontrados e mostra links das fontes. Confirme preço final, frete e disponibilidade diretamente na loja.
 
 ### Histórico de conversas
 
@@ -514,6 +522,8 @@ Dicas:
 | Login com Google falha | Domínio não autorizado no Firebase | Em Firebase → Authentication → Settings → Domínios autorizados, adicione `localhost` |
 | “Chave da API do Firebase é inválida” | `.env` incorreto | Revise as variáveis `VITE_FIREBASE_*` |
 | Chat não responde | Chave UnoRouter ausente ou inválida | Preencha `VITE_UNOROUTER_API_KEY` e reinicie o servidor |
+| `/api/financas/referencias` retorna 404 | Processo local antigo ainda está rodando | Interrompa o servidor anterior e execute `npm start` novamente |
+| Extrato financeiro não importa | Arquivo sem coluna de saldo ou em formato não suportado | Use OFX com saldo `LEDGERBAL/BALAMT` ou CSV com cabeçalho `Saldo`/`Balance` |
 | “Muitas sessões iniciadas” | Limite de sessões de voz | Aguarde alguns minutos e tente novamente |
 | Microfone não funciona | Permissão negada | Autorize o microfone nas configurações do navegador |
 | Navegador sem suporte a voz | Falta `AudioWorklet`/`WebSocket` | Use Chrome, Edge ou Firefox atualizado |
@@ -588,6 +598,7 @@ WillIAn/
 │   ├── GeminiLive/           # Token e chat do Gemini no servidor
 │   ├── ESPN/                 # Dados esportivos
 │   ├── OpenMeteo/            # Clima e chuva
+│   ├── Finance/              # Taxas de referência do BCB e cálculo de renda fixa
 │   └── WebSearch/            # Pesquisa profunda e fontes da web
 ├── ASSETS/
 │   ├── WILLIAN.png           # Logotipo oficial
@@ -608,6 +619,7 @@ WillIAn/
 | `GET` | `/api/musica/buscar?q=` | Busca músicas no Cifra Club e no Lyrics.ovh |
 | `GET` | `/api/musica/aula?artista=&titulo=` | Monta a aula: cifra, acordes, letra e fonte |
 | `GET` | `/api/proxy/espn?url=` | Proxy restrito para a API da ESPN |
+| `GET` | `/api/financas/referencias` | Selic meta e CDI diário consultados no Banco Central |
 
 ---
 

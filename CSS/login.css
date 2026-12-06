@@ -539,6 +539,45 @@ html[data-theme="light"] .field input {
   .landing-highlights { align-items: center; }
 }
 
+@media (max-width: 600px) {
+  .topbar {
+    min-height: 60px;
+    padding: max(12px, env(safe-area-inset-top, 0px)) 18px 10px;
+    background: transparent;
+    border-bottom: 0;
+    box-shadow: none;
+  }
+
+  .brand {
+    gap: 8px;
+    padding: 5px 12px 5px 7px;
+    border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 48%, transparent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+
+  .brand img {
+    width: 27px;
+    height: 27px;
+  }
+
+  .topbar-right {
+    gap: 8px;
+  }
+
+  .topbar-right .icon-btn {
+    width: 42px;
+    height: 42px;
+    border-radius: 14px;
+    border-color: color-mix(in srgb, var(--border) 75%, transparent);
+    background: color-mix(in srgb, var(--surface) 55%, transparent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+}
+
 @media (max-width: 480px) {
   .login-card {
     padding: 24px 20px;
@@ -546,7 +585,7 @@ html[data-theme="light"] .field input {
   }
 
   .topbar {
-    padding: 16px 18px;
+    padding: max(12px, env(safe-area-inset-top, 0px)) 18px 10px;
   }
 
   .auth-main { gap: 26px; padding: 22px 16px 24px; }
@@ -572,5 +611,90 @@ html[data-theme="light"] .field input {
 
   .ambient {
     animation: none;
+  }
+}
+
+/* ========================= Visual Mobile/Tablet ========================= */
+@media (max-width: 960px) {
+  .topbar {
+    padding: max(14px, env(safe-area-inset-top, 0px)) clamp(16px, 3vw, 28px) 10px;
+    background: transparent;
+    border-bottom: 0;
+  }
+
+  .auth-main {
+    max-width: 760px;
+    padding: 24px clamp(16px, 4vw, 32px) 32px;
+  }
+
+  .auth-grid {
+    grid-template-columns: minmax(0, 600px);
+    gap: clamp(24px, 4vw, 36px);
+    justify-content: center;
+  }
+
+  .landing-copy h1 {
+    font-size: clamp(36px, 6vw, 54px);
+  }
+
+  .landing-highlights span {
+    padding: 8px 12px;
+    border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 44%, transparent);
+  }
+
+  .login-card {
+    border-radius: 28px;
+    background: color-mix(in srgb, var(--surface) 90%, transparent);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.18);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+  }
+
+  .btn {
+    min-height: 48px;
+    border-radius: 999px;
+  }
+
+  .field input {
+    min-height: 48px;
+    border-radius: 14px;
+  }
+}
+
+@media (max-width: 600px) {
+  .auth-main {
+    gap: 24px;
+    padding: 18px 16px 28px;
+  }
+
+  .auth-grid {
+    gap: 22px;
+  }
+
+  .landing-copy h1 {
+    font-size: clamp(34px, 10vw, 44px);
+  }
+
+  .landing-copy > p {
+    font-size: 15px;
+    line-height: 1.6;
+  }
+
+  .landing-highlights {
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  .landing-highlights span {
+    width: 100%;
+    border-radius: 16px;
+    text-align: left;
+  }
+
+  .login-card {
+    padding: 24px 20px;
+    border-radius: 26px;
   }
 }

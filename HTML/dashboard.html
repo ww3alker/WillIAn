@@ -178,31 +178,31 @@
             <div class="chat-mode-grid" id="chat-mode-suggestions" role="region" aria-label="Modos e ferramentas do Estúdio IA" aria-roledescription="carrossel">
               <div class="suggestion-carousel-track">
                 <div class="suggestion-carousel-group" id="home-suggestion-group">
-                  <button type="button" class="chat-mode-card" data-view="chat">
+                  <button type="button" class="chat-mode-card" data-view="chat" title="Chat">
                     <span class="chat-mode-icon"><svg class="ico"><use href="#i-chat" /></svg></span>
                     <span><strong>Chat</strong><small>Converse, tire dúvidas e crie ideias.</small></span>
                   </button>
-                  <button type="button" class="chat-mode-card" data-view="sports">
+                  <button type="button" class="chat-mode-card" data-view="sports" title="VarzIA">
                     <span class="chat-mode-icon"><svg class="ico"><use href="#i-trofeu" /></svg></span>
                     <span><strong>VarzIA</strong><small>Jogos, resultados e análise esportiva.</small></span>
                   </button>
-                  <button type="button" class="chat-mode-card" data-view="agro">
+                  <button type="button" class="chat-mode-card" data-view="agro" title="Agro">
                     <span class="chat-mode-icon"><svg class="ico"><use href="#i-folha" /></svg></span>
                     <span><strong>Agro</strong><small>Clima, solo e informações para o campo.</small></span>
                   </button>
-                  <button type="button" class="chat-mode-card" data-view="estudos">
+                  <button type="button" class="chat-mode-card" data-view="estudos" title="Estudos">
                     <span class="chat-mode-icon"><svg class="ico"><use href="#i-livro" /></svg></span>
                     <span><strong>Estudos</strong><small>Matérias, resumos e planos de estudo.</small></span>
                   </button>
-                  <button type="button" class="chat-mode-card" data-view="notas">
+                  <button type="button" class="chat-mode-card" data-view="notas" title="Notas">
                     <span class="chat-mode-icon"><svg class="ico"><use href="#i-canvas" /></svg></span>
                     <span><strong>Notas</strong><small>Organize anotações e ideias.</small></span>
                   </button>
-                  <button type="button" class="chat-mode-card" data-view="pomodoro">
+                  <button type="button" class="chat-mode-card" data-view="pomodoro" title="Pomodoro">
                     <span class="chat-mode-icon"><svg class="ico"><use href="#i-onda" /></svg></span>
                     <span><strong>Pomodoro</strong><small>Concentre-se em sessões de trabalho.</small></span>
                   </button>
-                  <button type="button" class="chat-mode-card" data-view="financas">
+                  <button type="button" class="chat-mode-card" data-view="financas" title="Finanças">
                     <span class="chat-mode-icon"><svg class="ico"><use href="#i-porcento" /></svg></span>
                     <span><strong>Finanças</strong><small>Acompanhe seu orçamento e despesas.</small></span>
                   </button>
@@ -214,18 +214,37 @@
         </section>
 
         <!-- ---------- VarzIA (ESPN) ---------- -->
-        <section class="view" id="view-sports" hidden>
-          <div class="view-head">
-            <div>
-              <span class="eyebrow">ESPN Brasil · dados ao vivo</span>
+        <section class="view view-sports" id="view-sports" hidden>
+          <header class="view-head varzia-hero">
+            <div class="varzia-hero-copy">
+              <span class="varzia-kicker"><i></i> ESPN BRASIL · CENTRAL DE JOGOS</span>
               <h1>VarzIA</h1>
               <p id="varzia-subtitulo">Placares, próximos jogos e análise esportiva em tempo real.</p>
+            </div>
+            <div class="varzia-hero-ball" aria-hidden="true">
+              <svg viewBox="0 0 120 120" role="presentation">
+                <defs>
+                  <linearGradient id="varzia-bola-gradiente" x1="0" x2="1" y1="0" y2="1">
+                    <stop offset="0" stop-color="#f8fafc" />
+                    <stop offset="1" stop-color="#9ca3af" />
+                  </linearGradient>
+                  <linearGradient id="varzia-pentagono-gradiente" x1="0" x2="1" y1="0" y2="1">
+                    <stop offset="0" stop-color="#34d399" />
+                    <stop offset="1" stop-color="#0f766e" />
+                  </linearGradient>
+                </defs>
+                <circle cx="60" cy="60" r="48" fill="url(#varzia-bola-gradiente)" />
+                <path d="m60 37 15 11-6 18H51l-6-18z" fill="url(#varzia-pentagono-gradiente)" />
+                <path d="m60 12 9 25m26 1-20 10m18 29-24-11m-18 22 9-22M25 38l20 10M17 77l28-11m-9 34 15-24m32 18-14-28" fill="none" stroke="#164e46" stroke-linecap="round" stroke-width="4" />
+                <circle cx="60" cy="60" r="48" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="2" />
+              </svg>
+              <span>JOGO<br />EM FOCO</span>
             </div>
             <button type="button" class="ghost-btn" id="btn-atualizar-espn">
               <svg class="ico"><use href="#i-atualizar" /></svg>
               <span>Atualizar</span>
             </button>
-          </div>
+          </header>
 
           <div class="league-tabs" id="varzia-ligas" role="tablist" aria-label="Ligas"></div>
 
@@ -243,7 +262,7 @@
           <div class="panel lineup-panel" id="varzia-escalacao" hidden>
             <div class="panel-head lineup-head">
               <div>
-                <span class="eyebrow">Escalação 2D · como na TV</span>
+                <span class="eyebrow">Escalação tática · visão de campo</span>
                 <h2 id="escalacao-titulo">Selecione um jogo</h2>
               </div>
               <div class="lineup-actions">
@@ -283,12 +302,17 @@
 
         <!-- ---------- Agro (Open-Meteo) ---------- -->
         <section class="view" id="view-agro" hidden>
-          <div class="view-head">
-            <div>
+          <div class="view-head agro-hero">
+          <div class="agro-hero-copy">
               <span class="eyebrow">Open-Meteo · sem chave de API</span>
               <h1>Agro Inteligente</h1>
               <p id="agro-subtitulo">Pluviometria, temperatura e umidade do solo por cidade.</p>
             </div>
+          <div class="agro-hero-art" aria-hidden="true">
+            <span class="agro-hero-orbit agro-hero-orbit-a"></span>
+            <span class="agro-hero-orbit agro-hero-orbit-b"></span>
+            <svg class="ico"><use href="#i-folha" /></svg>
+          </div>
           </div>
 
           <form class="city-form" id="form-cidade">
@@ -296,7 +320,7 @@
             <button type="submit" class="primary-btn">Consultar clima</button>
           </form>
 
-          <section class="agro-tempo" id="agro-tempo" aria-live="polite">
+          <section class="agro-tempo agro-weather-card" id="agro-tempo" aria-live="polite">
             <div class="agro-tempo-principal">
               <span class="eyebrow">Clima agora · Open-Meteo</span>
               <strong class="agro-temp" id="agro-temp">—</strong>
@@ -417,6 +441,10 @@
             <p id="estudos-intro">Mais de 70 matérias reais. Toque em um assunto para pedir plano, resumo ou exercícios ao WillIAn.</p>
             <div class="estudos-hero-acoes">
               <span class="study-count" id="estudos-total">—</span>
+              <label class="study-search" for="estudos-busca">
+                <svg class="ico"><use href="#i-busca" /></svg>
+                <input type="search" id="estudos-busca" placeholder="Buscar matéria ou área…" autocomplete="off" />
+              </label>
               <button type="button" class="ghost-btn" id="btn-estudos-copiar">
                 <svg class="ico"><use href="#i-copiar" /></svg>
                 <span>Copiar markdown</span>
@@ -425,6 +453,7 @@
           </header>
 
           <div class="estudos-grid" id="estudos-grid" aria-live="polite"></div>
+          <p class="study-no-results" id="estudos-sem-resultados" hidden>Nenhuma matéria encontrada. Tente outro termo.</p>
         </section>
 
         <!-- ---------- Música (aula de violão) ---------- -->
@@ -686,56 +715,252 @@
         </section>
 
         <!-- ---------- Notas ---------- -->
-        <section class="view" id="view-notas" hidden>
-          <div class="view-head">
+        <section class="view view-notas" id="view-notas" hidden>
+          <header class="view-head notes-hero">
             <div>
-              <span class="eyebrow">Bloco de notas</span>
+              <span class="eyebrow">CENTRAL PESSOAL · LOCAL E PRIVADA</span>
               <h1>Notas</h1>
-              <p>Notas salvas neste navegador.</p>
+              <p>Capture ideias, organize projetos e encontre tudo com busca, categorias e etiquetas.</p>
             </div>
-            <button type="button" class="primary-btn" id="btn-nota-nova">Nova nota</button>
+            <button type="button" class="primary-btn" id="btn-nota-nova">
+              <svg class="ico"><use href="#i-nova" /></svg>
+              <span>Nova nota</span>
+            </button>
+          </header>
+          <div class="notes-summary" id="notas-resumo" aria-live="polite"></div>
+          <div class="notes-toolbar">
+            <label class="notes-search" for="notas-busca">
+              <svg class="ico"><use href="#i-busca" /></svg>
+              <input type="search" id="notas-busca" placeholder="Buscar notas, texto ou etiquetas…" autocomplete="off" />
+            </label>
+            <label class="notes-category-filter" for="notas-filtro">
+              <span>Categoria</span>
+              <select id="notas-filtro">
+                <option value="todas">Todas</option>
+                <option value="Trabalho">Trabalho</option>
+                <option value="Estudos">Estudos</option>
+                <option value="Pessoal">Pessoal</option>
+                <option value="Ideias">Ideias</option>
+                <option value="Geral">Geral</option>
+              </select>
+            </label>
           </div>
-          <div class="notas-grid" id="notas-lista"></div>
+          <section class="panel notes-editor" id="nota-editor" hidden>
+            <div class="panel-head">
+              <div>
+                <span class="eyebrow">EDITOR DE NOTAS</span>
+                <h2 id="nota-editor-titulo">Nova nota</h2>
+              </div>
+              <button type="button" class="icon-btn ghost" id="btn-nota-fechar" aria-label="Fechar editor">
+                <svg class="ico"><use href="#i-x" /></svg>
+              </button>
+            </div>
+            <form id="form-nota" class="notes-form">
+              <label class="notes-field notes-field-title" for="nota-titulo">
+                <span>Título</span>
+                <input id="nota-titulo" maxlength="120" placeholder="Dê um título claro à sua nota" required />
+              </label>
+              <label class="notes-field" for="nota-categoria">
+                <span>Categoria</span>
+                <select id="nota-categoria">
+                  <option>Geral</option>
+                  <option>Trabalho</option>
+                  <option>Estudos</option>
+                  <option>Pessoal</option>
+                  <option>Ideias</option>
+                </select>
+              </label>
+              <label class="notes-field notes-field-tags" for="nota-etiquetas">
+                <span>Etiquetas <small>Separe por vírgulas</small></span>
+                <input id="nota-etiquetas" maxlength="180" placeholder="ex.: projeto, reunião, urgente" />
+              </label>
+              <label class="notes-field notes-field-body" for="nota-texto">
+                <span>Conteúdo <small>Você pode usar Markdown</small></span>
+                <textarea id="nota-texto" rows="8" maxlength="20000" placeholder="Escreva os detalhes, decisões, links e próximos passos…"></textarea>
+              </label>
+              <div class="notes-form-actions">
+                <span id="nota-contagem">0 caracteres</span>
+                <div>
+                  <button type="button" class="ghost-btn" id="btn-nota-cancelar">Cancelar</button>
+                  <button type="submit" class="primary-btn">Salvar nota</button>
+                </div>
+              </div>
+            </form>
+          </section>
+          <div class="notas-grid" id="notas-lista" aria-live="polite"></div>
         </section>
 
         <!-- ---------- Pomodoro ---------- -->
-        <section class="view" id="view-pomodoro" hidden>
-          <div class="view-head">
+        <section class="view view-pomodoro" id="view-pomodoro" hidden>
+          <div class="view-head pomodoro-hero">
             <div>
-              <span class="eyebrow">Foco</span>
+              <span class="eyebrow">RITMO DE TRABALHO · SEM DISTRAÇÕES</span>
               <h1>Pomodoro</h1>
-              <p>Timer de foco e pausa.</p>
+              <p>Um bloco de foco por vez, com pausas para manter a energia.</p>
             </div>
           </div>
           <div class="panel pomodoro-card">
-            <strong class="pomodoro-timer" id="pomodoro-timer">25:00</strong>
+            <div class="pomodoro-dial">
+              <div class="pomodoro-dial-glow"></div>
+              <svg class="pomodoro-ring" viewBox="0 0 220 220" role="img" aria-label="Progresso do cronômetro">
+                <circle class="pomodoro-ring-track" cx="110" cy="110" r="96"></circle>
+                <circle class="pomodoro-ring-progress" id="pomodoro-progresso" cx="110" cy="110" r="96"></circle>
+              </svg>
+              <div class="pomodoro-dial-face">
+                <span class="pomodoro-mode-label" id="pomodoro-modo-label">SESSÃO DE FOCO</span>
+                <strong class="pomodoro-timer" id="pomodoro-timer">25:00</strong>
+                <span class="pomodoro-status" id="pomodoro-status">Pronto para começar</span>
+              </div>
+              <div class="pomodoro-dial-base"></div>
+            </div>
+            <div class="pomodoro-session-info">
+              <span class="pomodoro-session-chip"><svg class="ico"><use href="#i-spark" /></svg><span id="pomodoro-ciclos">0 ciclos concluídos</span></span>
+              <span class="pomodoro-session-chip"><svg class="ico"><use href="#i-onda" /></svg><span id="pomodoro-proxima">Próxima: pausa curta</span></span>
+            </div>
             <div class="pomodoro-actions">
-              <button type="button" class="primary-btn" id="btn-pomodoro-toggle">Iniciar</button>
-              <button type="button" class="ghost-btn" id="btn-pomodoro-reset">Reiniciar</button>
-              <button type="button" class="ghost-btn" id="btn-pomodoro-modo">Modo: Foco</button>
+              <button type="button" class="primary-btn" id="btn-pomodoro-toggle"><svg class="ico"><use href="#i-onda" /></svg><span>Iniciar foco</span></button>
+              <button type="button" class="ghost-btn" id="btn-pomodoro-reset"><svg class="ico"><use href="#i-atualizar" /></svg><span>Reiniciar</span></button>
+              <button type="button" class="ghost-btn" id="btn-pomodoro-modo">Trocar para pausa</button>
+            </div>
+            <div class="pomodoro-settings">
+              <label for="pomodoro-foco-min">Foco <span>min</span><input type="number" id="pomodoro-foco-min" min="1" max="120" value="25" /></label>
+              <label for="pomodoro-pausa-min">Pausa <span>min</span><input type="number" id="pomodoro-pausa-min" min="1" max="60" value="5" /></label>
+              <button type="button" class="ghost-btn" id="btn-pomodoro-aplicar">Aplicar tempos</button>
             </div>
           </div>
         </section>
 
         <!-- ---------- Finanças ---------- -->
-        <section class="view" id="view-financas" hidden>
-          <div class="view-head">
-            <div>
-              <span class="eyebrow">Calculadoras</span>
+        <section class="view view-financas" id="view-financas" hidden>
+          <header class="finance-hero">
+            <div class="finance-hero-copy">
+              <span class="finance-kicker"><svg class="ico"><use href="#i-porcento" /></svg> PLANEJAMENTO DE RENDA FIXA</span>
               <h1>Finanças</h1>
-              <p>Juros compostos, parcelas e conversor.</p>
+              <p>Simule cenários com taxas de referência oficiais e os percentuais oferecidos pela sua instituição.</p>
             </div>
-          </div>
-          <div class="agro-tiles">
-            <button type="button" class="agro-tile" data-fin="juros">
-              <svg class="ico"><use href="#i-porcento"/></svg>
-              <span><strong>Juros compostos</strong><small>Montante final</small></span>
-            </button>
-            <button type="button" class="agro-tile" data-fin="parcela">
-              <svg class="ico"><use href="#i-caixa"/></svg>
-              <span><strong>Parcela</strong><small>PMT</small></span>
-            </button>
-          </div>
+            <div class="finance-rates">
+              <article class="finance-rate-card finance-rate-selic">
+                <span><i></i> SELIC META · BCB</span>
+                <strong id="fin-selic-atual">—</strong>
+                <small id="fin-selic-data">Consultando fonte oficial…</small>
+              </article>
+              <article class="finance-rate-card finance-rate-cdi">
+                <span><i></i> CDI ANUALIZADO · BCB</span>
+                <strong id="fin-cdi-atual">—</strong>
+                <small id="fin-cdi-data">Série diária SGS 12</small>
+              </article>
+              <button type="button" class="icon-btn ghost finance-refresh" id="btn-fin-atualizar" title="Atualizar taxas oficiais" aria-label="Atualizar taxas oficiais">
+                <svg class="ico"><use href="#i-atualizar" /></svg>
+              </button>
+              <small class="finance-rates-status" id="fin-taxas-status">Fonte: Banco Central do Brasil</small>
+            </div>
+          </header>
+
+          <section class="finance-openfinance panel" aria-labelledby="finance-openfinance-title">
+            <div class="finance-openfinance-copy">
+              <span class="finance-kicker"><svg class="ico"><use href="#i-casa" /></svg> SALDOS LOCAIS · IMPORTAÇÃO OFX/CSV</span>
+              <h2 id="finance-openfinance-title">Suas contas em um só lugar</h2>
+              <p>Importe seus extratos para consultar os saldos das contas em um só lugar.</p>
+              <small>Não há conexão automática com bancos: arquivos OFX e CSV são processados no navegador e ficam salvos apenas neste dispositivo.</small>
+            </div>
+            <div class="finance-openfinance-overview">
+              <article class="finance-openfinance-total">
+                <span>Saldo importado em BRL</span>
+                <strong id="fin-openfinance-total">R$ 0,00</strong>
+                <small id="fin-openfinance-banks">Nenhuma conta importada</small>
+              </article>
+              <div class="finance-openfinance-actions">
+                <button type="button" class="primary-btn" id="btn-fin-openfinance-conectar">
+                  <svg class="ico"><use href="#i-mais" /></svg><span>Importar extrato</span>
+                </button>
+                <input type="file" id="input-openfinance-extrato" accept=".ofx,.csv,application/x-ofx,text/csv" hidden />
+              </div>
+            </div>
+            <p class="finance-openfinance-status" id="fin-openfinance-status" role="status" aria-live="polite">Importe um extrato OFX ou CSV para consultar os saldos.</p>
+            <div class="finance-openfinance-connections" id="fin-openfinance-connections" aria-live="polite"></div>
+          </section>
+
+          <section class="finance-simulator panel">
+            <div class="finance-section-heading">
+              <div>
+                <span class="eyebrow">SIMULADOR DE INVESTIMENTOS</span>
+                <h2>Compare o valor líquido estimado</h2>
+                <p>Informe a instituição e a rentabilidade da oferta que você está avaliando.</p>
+              </div>
+              <span class="finance-badge"><svg class="ico"><use href="#i-canvas" /></svg> Simulação, não recomendação</span>
+            </div>
+            <form id="form-fin-investimento" class="finance-form">
+              <label class="finance-field" for="fin-banco">
+                <span>Banco ou instituição</span>
+                <select id="fin-banco" required>
+                  <option value="" selected disabled>Selecione a instituição</option>
+                  <option>Banco do Brasil</option>
+                  <option>Caixa</option>
+                  <option>Itaú</option>
+                  <option>Bradesco</option>
+                  <option>Santander</option>
+                  <option>Nubank</option>
+                  <option>Inter</option>
+                  <option>C6 Bank</option>
+                  <option>Tesouro Direto</option>
+                  <option>Outra instituição</option>
+                </select>
+              </label>
+              <label class="finance-field" for="fin-produto">
+                <span>Aplicação</span>
+                <select id="fin-produto">
+                  <option value="cdb">CDB / RDB · tributável</option>
+                  <option value="lci">LCI · isenta de IR*</option>
+                  <option value="lca">LCA · isenta de IR*</option>
+                  <option value="tesouro">Tesouro Selic · tributável</option>
+                  <option value="prefixado">Renda fixa prefixada · tributável</option>
+                  <option value="poupanca">Poupança · estimativa sem TR</option>
+                </select>
+              </label>
+              <label class="finance-field" id="fin-taxa-campo" for="fin-taxa-oferta">
+                <span id="fin-taxa-rotulo">Rentabilidade da oferta</span>
+                <div class="finance-input-suffix">
+                  <input type="number" id="fin-taxa-oferta" min="0" max="300" step="0.01" value="100" required />
+                  <span id="fin-taxa-unidade">% CDI</span>
+                </div>
+                <small id="fin-taxa-ajuda">Confira o percentual exato no aplicativo ou contrato do banco.</small>
+              </label>
+              <label class="finance-field" for="fin-capital-inicial">
+                <span>Valor inicial</span>
+                <div class="finance-input-suffix"><span>R$</span><input type="number" id="fin-capital-inicial" min="0" step="0.01" value="10000" required /></div>
+              </label>
+              <label class="finance-field" for="fin-aporte-mensal">
+                <span>Aporte mensal</span>
+                <div class="finance-input-suffix"><span>R$</span><input type="number" id="fin-aporte-mensal" min="0" step="0.01" value="500" required /></div>
+              </label>
+              <label class="finance-field" for="fin-prazo-meses">
+                <span>Prazo</span>
+                <div class="finance-input-suffix"><input type="number" id="fin-prazo-meses" min="1" max="600" step="1" value="24" required /><span>meses</span></div>
+              </label>
+              <button type="submit" class="primary-btn finance-submit"><svg class="ico"><use href="#i-spark" /></svg><span>Simular aplicação</span></button>
+            </form>
+            <p class="finance-disclaimer">*Tratamento tributário sujeito à legislação vigente para pessoa física. A simulação considera aportes no fim de cada mês e IR regressivo/IOF aproximados; não inclui taxas, custódia, inflação ou TR. As taxas de CDB, LCI e LCA variam por instituição e devem ser copiadas da oferta real.</p>
+            <div class="finance-result" id="fin-investimento-resultado" aria-live="polite">
+              <p class="empty-note">Preencha as condições da aplicação e simule para ver o resultado líquido estimado.</p>
+            </div>
+          </section>
+
+          <section class="finance-quick-tools">
+            <div class="finance-section-heading">
+              <div><span class="eyebrow">FERRAMENTAS RÁPIDAS</span><h2>Outras contas</h2></div>
+            </div>
+            <div class="finance-tools-grid">
+              <button type="button" class="finance-tool-card" data-fin="juros">
+                <span class="finance-tool-icon"><svg class="ico"><use href="#i-porcento" /></svg></span>
+                <span><strong>Juros compostos</strong><small>Montante e rendimento</small></span>
+                <svg class="ico finance-tool-arrow"><use href="#i-chevron" /></svg>
+              </button>
+              <button type="button" class="finance-tool-card" data-fin="parcela">
+                <span class="finance-tool-icon"><svg class="ico"><use href="#i-caixa" /></svg></span>
+                <span><strong>Parcelamento (PMT)</strong><small>Valor da parcela e custo total</small></span>
+                <svg class="ico finance-tool-arrow"><use href="#i-chevron" /></svg>
+              </button>
+            </div>
           <div class="panel" id="financas-painel" hidden>
             <div class="panel-head">
               <div>
@@ -748,6 +973,7 @@
             </div>
             <div id="fin-corpo"></div>
           </div>
+          </section>
         </section>
 
         <!-- ---------- Feed de mensagens ---------- -->

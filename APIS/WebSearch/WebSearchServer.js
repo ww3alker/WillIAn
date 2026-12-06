@@ -34,6 +34,13 @@ function extrairDominio(url) {
   }
 }
 
+const LOJAS_SHOPPING = [
+  { id: "mercadolivre", nome: "Mercado Livre", dominio: "mercadolivre.com.br", busca: "site:mercadolivre.com.br" },
+  { id: "amazon", nome: "Amazon Brasil", dominio: "amazon.com.br", busca: "site:amazon.com.br" },
+  { id: "americanas", nome: "Americanas", dominio: "americanas.com.br", busca: "site:americanas.com.br" },
+  { id: "magalu", nome: "Magazine Luiza", dominio: "magazineluiza.com.br", busca: "site:magazineluiza.com.br" }
+];
+
 function desempacotarUrlBing(link = "") {
   const bruto = decodificarEntidadesHtml(String(link || "").trim());
   if (!bruto) return "";
@@ -224,8 +231,83 @@ function gerarConsultas(prompt = "") {
   return [...new Set(consultas.filter(Boolean))];
 }
 
+export function gerarConsultasShopping(prompt = "", loja = "todas") {
+  const termo = String(prompt || "")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+  if (!termo) return [];
+
+  const lojas = loja === "todas" ? LOJAS_SHOPPING : LOJAS_SHOPPING.filter((item) => item.id === loja);
+  return lojas.map((item) => `${termo} comprar preço ${item.busca}`);
+}
+
+function dominioEhLojaShopping(dominio = "", loja = "todas") {
+  const lojas = loja === "todas" ? LOJAS_SHOPPING : LOJAS_SHOPPING.filter((item) => item.id === loja);
+  return lojas.some((item) => dominio === item.dominio || dominio.endsWith(`.${item.dominio}`));
+}
+
+async function pesquisarProdutosWeb(prompt, shopping = {}, maxPaginas = 6) {
+  const loja = LOJAS_SHOPPING.some((item) => item.id === shopping.loja) ? shopping.loja : "todas";
+  const consultas = gerarConsultasShopping(prompt, loja);
+  const resultados = await Promise.all(consultas.map((consulta) => buscarBingWeb(consulta, 8)));
+  const vistos = new Set();
+  const porDominio = new Map();
+  const fontes = [];
+
+  for (const resultado of resultados.flat()) {
+    if (!resultado?.url || vistos.has(resultado.url) || !dominioEhLojaShopping(resultado.dominio, loja)) continue;
+    const quantidadeDominio = porDominio.get(resultado.dominio) || 0;
+    if (quantidadeDominio >= 4) continue;
+    vistos.add(resultado.url);
+    porDominio.set(resultado.dominio, quantidadeDominio + 1);
+    fontes.push(resultado);
+    if (fontes.length >= 12) break;
+  }
+
+  await Promise.all(
+    fontes.slice(0, maxPaginas).map(async (fonte) => {
+      const conteudo = await lerConteudoPagina(fonte.url);
+      if (conteudo) fonte.conteudoCompleto = conteudo;
+    })
+  );
+
+  const hoje = new Date().toISOString().slice(0, 10);
+  const contextoFontes = fontes.map((fonte, indice) => {
+    const linhas = [
+      `[${indice + 1}] ${fonte.titulo}`,
+      `URL: ${fonte.url}`,
+      `Loja: ${fonte.dominio}${fonte.data ? ` | Data: ${fonte.data}` : ""}`
+    ];
+    if (fonte.trecho) linhas.push(`Resumo do resultado: ${fonte.trecho}`);
+    if (fonte.conteudoCompleto) linhas.push(`Conteúdo extraído:\n${fonte.conteudoCompleto}`);
+    return linhas.join("\n");
+  });
+
+  return {
+    buscasWeb: consultas,
+    fontes: fontes.map(({ titulo, url, dominio, data, trecho }) => ({
+      titulo,
+      url,
+      dominio,
+      data: data || "",
+      trecho: trecho || ""
+    })),
+    contextoWeb: [
+      `Data atual do servidor: ${hoje}`,
+      `Consultas de produtos executadas: ${consultas.join(" | ") || "nenhuma"}`,
+      contextoFontes.length
+        ? `\n=== RESULTADOS DE LOJAS CONSULTADOS (${contextoFontes.length}) ===\n\n${contextoFontes.join("\n\n---\n\n")}`
+        : "\n(Nenhuma página de produto verificável foi encontrada nas lojas selecionadas.)"
+    ].join("\n")
+  };
+}
+
 export async function pesquisarWebProfunda(prompt, opcoes = {}) {
   const maxPaginas = Math.min(8, Math.max(3, Number(opcoes.maxPaginas) || 6));
+  if (opcoes.shopping) return pesquisarProdutosWeb(prompt, opcoes.shopping, maxPaginas);
+
   const consultas = gerarConsultas(prompt);
   const consultaPrincipal = consultas[0] || String(prompt || "").slice(0, 140);
   const consultaSecundaria = consultas[1] || "";
@@ -328,4 +410,22 @@ export function montarInstrucaoPesquisaWeb(contextoWeb = "", instrucaoBase = "")
   ].join("\n");
 
   return [String(instrucaoBase || "").trim(), instrucaoPesquisa].filter(Boolean).join("\n\n");
+}
+
+export function montarInstrucaoPesquisaShopping(contextoWeb = "", instrucaoBase = "", shopping = {}) {
+  const foco = {
+    custo: "custo-benefício e equilíbrio entre preço, recursos e adequação ao pedido",
+    menor: "menor preço explicitamente informado pelas fontes",
+    melhor: "avaliação e qualidade somente quando houver evidência nas fontes"
+  }[shopping.foco] || "custo-benefício e adequação ao pedido";
+  const instrucaoShopping = [
+    "Você está no modo Shopping da WillIAn e deve ajudar a comparar produtos com pesquisa atual na Web.",
+    `Critério de comparação solicitado: ${foco}.`,
+    "Use exclusivamente as páginas e trechos de lojas fornecidos abaixo. Não invente produtos, valores, descontos, frete, avaliações, disponibilidade ou links.",
+    "Responda em português do Brasil. Comece com uma síntese curta e apresente uma tabela Markdown com produto/modelo, loja, preço encontrado (ou 'não informado'), pontos relevantes e citação da fonte no formato [1].",
+    "Só compare características que apareçam nas fontes; explique quando os resultados forem insuficientes para uma comparação justa. Termine com uma recomendação alinhada ao pedido e uma nota breve para conferir preço, estoque, frete e condições diretamente na loja.",
+    "Se nenhuma fonte de loja trouxer uma oferta verificável, informe isso com clareza e não estime preços."
+  ].join("\n");
+
+  return [String(instrucaoBase || "").trim(), instrucaoShopping, contextoWeb].filter(Boolean).join("\n\n");
 }

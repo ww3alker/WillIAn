@@ -110,6 +110,12 @@ export function observarSessao(callback) {
   });
 }
 
+export async function obterTokenIdUsuario() {
+  const usuario = auth.currentUser;
+  if (!usuario) throw new Error("Entre na sua conta para acessar o Open Finance.");
+  return usuario.getIdToken();
+}
+
 export async function sairDaConta() {
   await signOut(auth);
 }
@@ -313,6 +319,7 @@ export async function enviarChatServidorStream(
     temperature: opcoes.temperature,
     maxTokens: opcoes.maxTokens,
     webSearch: Boolean(opcoes.webSearch),
+    shopping: opcoes.shopping || null,
     stream: usarStream
   };
 
